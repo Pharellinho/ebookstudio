@@ -6,17 +6,18 @@ import {
   chaptersMatchOutline,
   claimBookRun,
   claimChapter,
+  endBookRegeneration,
   getBookForUser,
   isRunStale,
   listChapters,
   releaseChapter,
   runCancelled,
   saveOutlineIfMissing,
+  saveWrittenChapter,
   stopBookRun,
   syncOutlineChapters,
   touchChapter,
   updateBook,
-  updateChapter,
   updateRunningBook,
 } from "@/lib/books";
 import { cleanModelText } from "@/lib/generation/clean";
@@ -162,6 +163,16 @@ export async function POST(request: Request, { params }: Params) {
      (it notices the stop on its next heartbeat and lets go of it). Starting
      now would buy that chapter twice; the page asks again a moment later. */
   const existingChapters = await listChapters(book.id);
+
+  /* A whole-book regeneration (armed by POST /regenerate, already paid):
+     the same outline, every chapter written again. Its chapters must still
+     line up with the outline, or syncOutlineChapters would delete them
+     (and their earlier text) instead of rewriting them. */
+  const regenOp = book.regen_op ?? null;
+  if (regenOp && !chaptersMatchOutline(existingChapters, existingOutline)) {
+    return jsonError("outline_mismatch", 409);
+  }
+
   if (
     existingChapters.some(
       (chapter) => chapter.status === "writing" && !isRunStale(chapter.updated_at),
@@ -181,7 +192,8 @@ export async function POST(request: Request, { params }: Params) {
   const alreadyWritten =
     chaptersMatchOutline(existingChapters, existingOutline) &&
     existingChapters.some((chapter) => chapter.status === "ready");
-  if (!alreadyWritten) {
+  /* A regeneration was counted (and paid) when it was armed. */
+  if (!alreadyWritten && !regenOp) {
     const rate = await checkRateLimit(`books:generate:${userId}`, {
       limit: GENERATE_LIMIT,
       windowMs: GENERATE_WINDOW_MS,
@@ -203,6 +215,7 @@ export async function POST(request: Request, { params }: Params) {
     status: existingOutline ? "writing" : "outlining",
     runId,
     seenRunId: book.run_id,
+    markRegenStarted: Boolean(regenOp),
   });
   if (!claimed) return jsonError("already_generating", 409);
 
@@ -278,8 +291,43 @@ export async function POST(request: Request, { params }: Params) {
          run, so it can never land on a newer run's book; and the book goes
          back before the chapter, since no new run starts while a chapter
          is still held. */
+      /* A regeneration that fails is put back exactly as it was and refunded,
+         in one database step (end_book_regeneration "rollback"). The chapter
+         this run held is let go first, while the run still holds the book.
+         If that step cannot run, the book is marked failed, still paid: the
+         studio then offers "Try again" (free) or "Restore my book and
+         refund". */
+      const failRegeneration = async (code: string) => {
+        stopBeating();
+        if (state.heldChapter) await releaseChapter(state.heldChapter).catch(() => {});
+        state.heldChapter = null;
+        let restored = false;
+        let refunded = 0;
+        try {
+          const result = await endBookRegeneration(book.id, book.user_id, regenOp as string, "rollback", runId);
+          restored = result.newChapters >= 0;
+          refunded = result.refunded;
+        } catch (error) {
+          console.error("regeneration rollback failed", error);
+        }
+        if (!restored) await stopBookRun(book.id, { runId, failure: code }).catch(() => {});
+        send("error", { code, message: code, regen: true, restored, refunded });
+      };
+
       const handBack = async () => {
         stopBeating();
+        /* Not one chapter fit in a whole call (see below): for a regeneration
+           that is a failure, rolled back and refunded, decided before the
+           book is handed back so the rollback still finds this run on it. */
+        if (
+          regenOp &&
+          state.reason === "deadline" &&
+          writtenThisCall === 0 &&
+          !outlinedThisCall
+        ) {
+          await failRegeneration("ai_slow");
+          return;
+        }
         try {
           const wasRunning =
             state.reason === "stopped" ? false : await stopBookRun(book.id, { runId });
@@ -305,18 +353,22 @@ export async function POST(request: Request, { params }: Params) {
         let outline = existingOutline;
 
         if (outline) {
+          /* A regeneration keeps the book's own title and subtitle (the
+             author may have renamed it in the studio): only a first writing
+             takes them from the outline. */
           if (
-            !(await updateRunningBook(book.id, runId, {
-              title: outline.title,
-              subtitle: outline.subtitle || null,
-            }))
+            !(await updateRunningBook(
+              book.id,
+              runId,
+              regenOp ? {} : { title: outline.title, subtitle: outline.subtitle || null },
+            ))
           ) {
             endRun("stopped");
           }
           send("status", { status: "writing" });
           send("outline", {
-            title: outline.title,
-            subtitle: outline.subtitle || null,
+            title: regenOp ? (book.title ?? outline.title) : outline.title,
+            subtitle: regenOp ? (book.subtitle ?? outline.subtitle ?? null) : outline.subtitle || null,
             chapters: outline.chapters,
           });
         } else {
@@ -424,6 +476,8 @@ export async function POST(request: Request, { params }: Params) {
           for await (const chunk of streamChapter({
             idea: book.idea,
             formatSlug: book.format_slug,
+            /* The fixed outline title, never the editable book title: a
+               rename between calls must not steer a paid regeneration. */
             bookTitle: outline.title,
             chapterTitle: outlineChapter.title,
             chapterSummary: outlineChapter.summary,
@@ -452,12 +506,19 @@ export async function POST(request: Request, { params }: Params) {
           body = cleanModelText(body);
           // An empty answer is not a chapter; it must never be saved as one.
           if (!body.trim()) throw new Error("empty chapter from the model");
-          await updateChapter(chapter.id, {
+          /* Saved only while this run still holds the chapter: a Stop or a
+             cancelled regeneration may have let it go (or put its earlier
+             text back) in the meantime, and must not be overwritten. */
+          const saved = await saveWrittenChapter(chapter.id, {
             title: outlineChapter.title,
             body,
             status: "ready",
           });
           state.heldChapter = null;
+          if (!saved) {
+            endRun("stopped");
+            break;
+          }
           previousTitles.push(outlineChapter.title);
           writtenThisCall += 1;
           // Keeps the staleness check honest, and notices a Stop between beats.
@@ -482,6 +543,20 @@ export async function POST(request: Request, { params }: Params) {
         }
 
         stopBeating();
+        if (regenOp) {
+          /* Every chapter has its new text: the earlier text becomes each
+             chapter's previous version, and the book is ready again. */
+          const result = await endBookRegeneration(book.id, book.user_id, regenOp, "done", runId);
+          if (result.newChapters >= 0) {
+            send("done", { status: "ready", bookId: book.id, regenerated: true });
+          } else {
+            /* Not this run's any more (stopped, taken over): the book stays
+               paused, and the next Resume replays every chapter and ends it. */
+            await stopBookRun(book.id, { runId }).catch(() => {});
+            send("stopped", {});
+          }
+          return;
+        }
         await updateBook(book.id, { status: "ready", error: null });
         send("done", { status: "ready", bookId: book.id });
       } catch (error) {
@@ -494,6 +569,10 @@ export async function POST(request: Request, { params }: Params) {
         console.error("generate failed", error);
         const code = failureCode(error);
         stopBeating();
+        if (regenOp) {
+          await failRegeneration(code);
+          return;
+        }
         try {
           // Book first, then the chapter, for the same reason as handBack.
           await stopBookRun(book.id, { runId, failure: code });

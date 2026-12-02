@@ -413,14 +413,14 @@ export async function removeCreditsForRefund(charge: Stripe.Charge): Promise<voi
     // No ledger row for that invoice: fall back on the current tier's price.
     const tier = tierFor((await loadBilling(userId)).creditsTier);
     if (!tier) {
-      await setCredits({ userId, balance: 0, op, reason: "payment_refunded" });
+      await setCredits({ userId, balance: 0, op, reason: "payment_refunded", meta: { charge: charge.id, refunded, currency: charge.currency } });
       return;
     }
     target = Math.round(tier.credits * Math.min(refunded / (tier.price * 100), 1));
   }
   const amount = target - (await creditsTakenForCharge(userId, charge.id));
   if (amount <= 0) return;
-  await adjustCredits({ userId, amount: -amount, op, reason: "payment_refunded" });
+  await adjustCredits({ userId, amount: -amount, op, reason: "payment_refunded", meta: { charge: charge.id, refunded, currency: charge.currency } });
 }
 
 /** The invoice a charge paid, through its PaymentIntent; null if none. */

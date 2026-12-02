@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -10,7 +11,7 @@ import {
   Palette,
   PenTool,
   Plus,
-  UserRound,
+  Settings,
   Zap,
 } from "lucide-react";
 import { SignOutButton, UserButton } from "@clerk/nextjs";
@@ -37,7 +38,7 @@ const nav: NavItem[] = [
     badge: "SOON",
     disabled: true,
   },
-  { href: "/account", label: "Profile", icon: UserRound },
+  { href: "/account", label: "Settings", icon: Settings },
 ];
 
 export function AppSidebar({
@@ -54,6 +55,18 @@ export function AppSidebar({
 }) {
   const pathname = usePathname();
   const paid = plan !== "free";
+  /* A page that spends credits without a reload (the studio) announces the
+     new balance; it shows until the server sends a newer count. */
+  const [live, setLive] = useState<{ from: number; value: number } | null>(null);
+  useEffect(() => {
+    const onCredits = (event: Event) => {
+      const value = (event as CustomEvent<number>).detail;
+      if (typeof value === "number") setLive({ from: credits, value });
+    };
+    window.addEventListener("ebookstudio:credits", onCredits);
+    return () => window.removeEventListener("ebookstudio:credits", onCredits);
+  }, [credits]);
+  const shownCredits = live && live.from === credits ? live.value : credits;
 
   return (
     <aside className="flex w-full shrink-0 flex-col border-b border-border/80 bg-background lg:h-full lg:w-[272px] lg:border-r lg:border-b-0">
@@ -74,12 +87,21 @@ export function AppSidebar({
             {PLAN_NAMES[plan]}
           </p>
           <div className="mt-4 flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1 rounded-full bg-black/10 px-2.5 py-1 text-[10px] font-bold uppercase tabular-nums">
-              {paid ? `${credits.toLocaleString("en-US")} credits` : "Free plan"}
-            </span>
             {paid ? (
               <Link
-                href="/account"
+                href="/account?tab=credits"
+                className="inline-flex items-center gap-1 rounded-full bg-black/10 px-2.5 py-1 text-[10px] font-bold uppercase tabular-nums hover:bg-black/15"
+              >
+                {`${shownCredits.toLocaleString("en-US")} credits`}
+              </Link>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full bg-black/10 px-2.5 py-1 text-[10px] font-bold uppercase tabular-nums">
+                Free plan
+              </span>
+            )}
+            {paid ? (
+              <Link
+                href="/account?tab=plan"
                 className="text-[11px] font-bold underline-offset-2 hover:underline"
               >
                 Manage →
@@ -152,7 +174,7 @@ export function AppSidebar({
 
       <div className="mt-auto space-y-1 border-t border-border/80 p-3">
         <a
-          href={`mailto:ebook.studiai@gmail.com?subject=EbookStudio%20feedback`}
+          href={`mailto:hello@ebookstudioai.com?subject=EbookStudio%20feedback`}
           className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
           <MessageSquare className="size-4" aria-hidden="true" />
@@ -171,10 +193,10 @@ export function AppSidebar({
         </SignOutButton>
         <div className="flex items-center gap-3 rounded-xl px-2 py-2">
           <UserButton
-            /* Account settings open on /account, not in Clerk's modal: that
-               page hides "Delete account" while a Pro plan still renews. */
+            /* Account settings open on Settings, not in Clerk's modal: that
+               page explains why "Delete account" waits while Pro renews. */
             userProfileMode="navigation"
-            userProfileUrl="/account"
+            userProfileUrl="/account?tab=account"
             appearance={{
               elements: {
                 avatarBox: "size-9 rounded-full",

@@ -26,6 +26,8 @@ export default async function PreviewPage({ params }: Props) {
   const { id } = await params;
   const book = await getBookForUser(id, userId);
   if (!book) notFound();
+  /* Mid-regeneration the book is half old, half new: the studio says where it stands. */
+  if (book.regen_op) redirect(`/studio/${book.id}`);
 
   const [chapters, billing] = await Promise.all([listChapters(book.id), loadBilling(userId)]);
   const { design, themes, theme } = resolveTheme(book.format_slug, book.theme, book.id);

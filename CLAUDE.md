@@ -90,8 +90,11 @@ immediate and prorated (money and credits on the same clock); no self-serve
 downgrade. The free account gets one ebook, once (`free_book_used`). Every
 credit movement goes through the SQL functions of
 `supabase/migrations/0016_credits.sql` with a unique `op_key` (idempotent).
-Book prices live with each format in `src/lib/content.ts`; cover runs,
-coloring books and chapter rewrites carry PROPOSED prices awaiting Pharell.
+Book prices live with each format in `src/lib/content.ts`. Validated by Pharell
+on 2 Dec 2026: cover run (3 covers) 15 credits, coloring book 40, single-chapter
+regeneration 5; whole-book regeneration at getebook's prices (lead magnet 13,
+research report 15, how-to 18, workbook 18, course 23, novel 30). A measured
+OpenAI cost test (~$5) to re-check these margins is postponed, not cancelled.
 
 **Deploy order when this ships:** apply migrations `0016_credits.sql` and
 `0017_books_run_id.sql` to the production database first, then deploy the code.

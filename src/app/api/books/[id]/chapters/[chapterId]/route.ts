@@ -1,7 +1,15 @@
 import { createHash } from "crypto";
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
-import { getBookForUser, getChapter, listChapters, updateBook, type ChapterRow, isRunStale } from "@/lib/books";
+import {
+  getBookForUser,
+  getChapter,
+  listChapters,
+  updateBook,
+  type ChapterRow,
+  isRunStale,
+  rewriteLocked,
+} from "@/lib/books";
 import { originAllowed } from "@/lib/request-origin";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 
@@ -92,6 +100,15 @@ export async function PATCH(request: Request, { params }: Params) {
   const running = book.status === "outlining" || book.status === "writing";
   // Same "dead run" rule as the generate and delete routes.
   if (running && !isRunStale(book.updated_at)) {
+    return NextResponse.json({ error: "generating" }, { status: 409 });
+  }
+  /* A whole-book regeneration freezes the text until it ends (finished or
+     cancelled), and a chapter regeneration holds its own chapter: a save
+     now would be overwritten, or would overwrite the earlier version. */
+  if (book.regen_op) {
+    return NextResponse.json({ error: "regenerating" }, { status: 409 });
+  }
+  if (rewriteLocked(chapter)) {
     return NextResponse.json({ error: "generating" }, { status: 409 });
   }
 

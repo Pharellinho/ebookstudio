@@ -39,7 +39,7 @@ export const site = {
   description:
     "EbookStudio turns one idea into a full manuscript, a designed cover and store-ready PDF, EPUB and DOCX files, with commercial rights included. $29/mo, cancel anytime.",
   twitter: "@ebookstudioai",
-  contactEmail: "ebook.studiai@gmail.com",
+  contactEmail: "hello@ebookstudioai.com",
 } as const;
 
 export const pricing = {

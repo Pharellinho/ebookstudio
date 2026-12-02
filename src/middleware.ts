@@ -15,6 +15,8 @@ const isProtectedApi = createRouteMatcher([
   "/api/billing/checkout(.*)",
   "/api/billing/portal(.*)",
   "/api/billing/tier(.*)",
+  "/api/billing/resume(.*)",
+  "/api/billing/tier/preview(.*)",
   "/api/books(.*)",
   "/api/coloring(.*)",
 ]);

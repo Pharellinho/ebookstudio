@@ -34,6 +34,9 @@ async function loadResumeBook(bookId: string, userId: string): Promise<ResumeBoo
   /* A book that already has a cover (the welcome one, or one from the
      studio) shows it, and never asks for another welcome cover. */
   const candidates = book.cover_candidates ?? [];
+  /* A whole-book regeneration in progress (paid, armed in the studio): the
+     same writing screen, with its own words and its own way out. */
+  const regenerating = Boolean(book.regen_op);
   const coverPath =
     book.cover_url ??
     candidates.find((candidate) => candidate.welcome)?.path ??
@@ -43,7 +46,9 @@ async function loadResumeBook(bookId: string, userId: string): Promise<ResumeBoo
     id: book.id,
     status: book.status,
     running,
-    hasCover: Boolean(coverPath),
+    regenerating,
+    // A regenerated book keeps its cover: never a welcome cover.
+    hasCover: regenerating || Boolean(coverPath),
     coverUrl: coverPath ? await signCoverArt(coverPath).catch(() => null) : null,
     idea: book.idea,
     formatSlug: book.format_slug,
@@ -66,7 +71,7 @@ export default async function CreatePage({ searchParams }: Props) {
   /* The name on the account is the first guess for the name on the cover;
      the author can change it before the book is built. */
   const profile = await getCurrentProfile();
-  const { resume } = await searchParams;
+  const { resume, start } = await searchParams;
 
   /* The flow's state (step, book id, chapters) lives in the client and is
      set once, when it mounts. Next keeps the page mounted between /create
@@ -84,7 +89,9 @@ export default async function CreatePage({ searchParams }: Props) {
           <ScribeFlow
             key={`resume:${book.id}`}
             defaultAuthor={profile.displayName ?? ""}
-            resume={book}
+            /* start=1: the studio has just armed a regeneration, so the
+               writing starts on its own, once (ScribeFlow guards it). */
+            resume={book.regenerating && start === "1" ? { ...book, autoStart: true } : book}
             wallet={{ plan: profile.billing.plan, balance: profile.billing.creditsBalance }}
           />
         </div>
@@ -100,8 +107,9 @@ export default async function CreatePage({ searchParams }: Props) {
        Null when the list could not be read: then nothing is said about
        whether the free book is still there. */
     const books = await listBooksForUser(profile.id).catch(() => null);
+    /* A book being regenerated is a finished book, not "your free book". */
     const unfinished = books?.find(
-      (book) => book.status !== "ready" && book.format_slug !== "coloring-book",
+      (book) => book.status !== "ready" && book.format_slug !== "coloring-book" && !book.regen_op,
     );
     /* The free book is the one no credits paid for. Deleted, it is gone
        for good, and "yours to read" would no longer be true. */

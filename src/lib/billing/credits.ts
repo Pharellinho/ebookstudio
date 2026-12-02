@@ -1,5 +1,14 @@
 import "server-only";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { formats } from "@/lib/content";
+import {
+  activityCopy,
+  HIDDEN_REASONS,
+  SET_REASONS,
+  type ActivityFacts,
+  type ActivityItem,
+} from "@/lib/billing/activity-copy";
+import { relativeDay } from "@/lib/billing/format";
 
 /**
  * Every credit movement goes through one of the database functions of
@@ -10,10 +19,18 @@ import { getSupabaseAdmin } from "@/lib/supabase/admin";
  * Op keys used across the app:
  *   book:<userId>:<requestId>        creating a book (ebook or coloring)
  *   cover:<bookId>:<run>             one extra run of covers
+ *   regen:<bookId>:<requestId>       regenerating a whole book (migration 0018)
+ *   rewrite:<bookId>:<chapterId>:<requestId>
+ *                                    regenerating one chapter (migration 0018)
  *   invoice:<invoiceId>              a paid cycle: balance reset to the tier
  *   unpaid:<invoiceId>               a renewal that failed: balance to 0
  *   sub_end:<subscriptionId>         the subscription ended: balance to 0
  *   chargeback:<chargeId>            a refunded payment: its credits removed
+ *
+ * A refund row is "refund:<spend op>"; a deleted paid book (or a deleted
+ * book whose regeneration was paid) leaves "deleted:<spend op>" at 0.
+ * Regeneration ops are spent and refunded only inside the database
+ * functions of migration 0018, never with spendCredits from the app.
  */
 
 function admin() {
@@ -199,4 +216,156 @@ export async function recentLedger(userId: string, limit = 8): Promise<LedgerRow
     .limit(limit);
   if (error) return [];
   return (data as LedgerRow[]) ?? [];
+}
+
+type ActivityRow = {
+  id: string;
+  op_key: string;
+  reason: string;
+  delta: number;
+  balance_after: number;
+  meta: Record<string, unknown> | null;
+  created_at: string;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The spend a refund or deletion row points back to ("book:…", "cover:…"). */
+function spendOpOf(opKey: string): string {
+  if (opKey.startsWith("refund:")) return opKey.slice("refund:".length);
+  if (opKey.startsWith("deleted:")) return opKey.slice("deleted:".length);
+  return opKey;
+}
+
+function chargeOf(opKey: string): string {
+  return opKey.split(":")[1] ?? opKey;
+}
+
+function formatName(slug: unknown): string | null {
+  return typeof slug === "string" ? (formats.find((format) => format.slug === slug)?.name ?? null) : null;
+}
+
+function numberOr(value: unknown): number | null {
+  const n = typeof value === "string" ? Number(value) : value;
+  return typeof n === "number" && Number.isFinite(n) ? n : null;
+}
+
+/**
+ * The credit history in words, newest first, for the Settings page: each
+ * movement with the book it went to (when that book still exists) and the
+ * format it was for. Rows that move nothing are left out, and the partial
+ * refunds of one payment are merged into one line. THROWS on a database
+ * error, so the page can say "couldn't load" instead of "no activity".
+ */
+export async function creditActivity(
+  userId: string,
+  options: { limit?: number; currentTier?: number | null } = {},
+): Promise<ActivityItem[]> {
+  const limit = options.limit ?? 50;
+  const db = admin();
+  const { data, error } = await db
+    .from("credit_ledger")
+    .select("id, op_key, reason, delta, balance_after, meta, created_at")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(Math.min(limit * 3, 200));
+  if (error) throw new Error(`credit_activity: ${error.message}`);
+
+  /* Hidden rows out, then consecutive refunds of one payment merged. */
+  const rows: ActivityRow[] = [];
+  for (const row of (data ?? []) as ActivityRow[]) {
+    if (row.delta === 0 || HIDDEN_REASONS.has(row.reason)) continue;
+    const last = rows[rows.length - 1];
+    if (
+      row.reason === "payment_refunded" &&
+      last?.reason === "payment_refunded" &&
+      chargeOf(last.op_key) === chargeOf(row.op_key)
+    ) {
+      // Rows come newest first: the merged row keeps the newest date and balance.
+      rows[rows.length - 1] = { ...last, delta: last.delta + row.delta };
+      continue;
+    }
+    rows.push(row);
+  }
+
+  /* The books and original spends the rows point to, in at most three reads. */
+  const bookOps = new Set<string>();
+  const coverBookIds = new Set<string>();
+  const refundSpendOps = new Set<string>();
+  for (const row of rows) {
+    const spend = spendOpOf(row.op_key);
+    if (spend.startsWith("book:")) bookOps.add(spend);
+    /* Covers and regenerations name their book by id. */
+    if (spend.startsWith("cover:") || spend.startsWith("regen:") || spend.startsWith("rewrite:")) {
+      const bookId = spend.split(":")[1];
+      if (bookId && UUID.test(bookId)) coverBookIds.add(bookId);
+    }
+    if (row.op_key.startsWith("refund:")) refundSpendOps.add(spend);
+  }
+
+  type BookRow = { id: string; title: string | null; format_slug: string | null; credit_op: string | null };
+  const [byOp, byId, spends] = await Promise.all([
+    bookOps.size
+      ? db.from("books").select("id, title, format_slug, credit_op").eq("user_id", userId).in("credit_op", [...bookOps])
+      : null,
+    coverBookIds.size
+      ? db.from("books").select("id, title, format_slug, credit_op").eq("user_id", userId).in("id", [...coverBookIds])
+      : null,
+    refundSpendOps.size
+      ? db.from("credit_ledger").select("op_key, meta").eq("user_id", userId).in("op_key", [...refundSpendOps])
+      : null,
+  ]);
+  for (const result of [byOp, byId, spends]) {
+    if (result?.error) throw new Error(`credit_activity: ${result.error.message}`);
+  }
+  const booksByOp = new Map<string, BookRow>();
+  const booksById = new Map<string, BookRow>();
+  for (const book of ((byOp?.data ?? []) as BookRow[])) if (book.credit_op) booksByOp.set(book.credit_op, book);
+  for (const book of ((byId?.data ?? []) as BookRow[])) booksById.set(book.id, book);
+  const spendMeta = new Map<string, Record<string, unknown>>();
+  for (const spend of ((spends?.data ?? []) as { op_key: string; meta: Record<string, unknown> | null }[])) {
+    if (spend.meta) spendMeta.set(spend.op_key, spend.meta);
+  }
+
+  const now = new Date();
+  let upgradeSeen = false;
+  return rows.slice(0, limit).map((row) => {
+    const spend = spendOpOf(row.op_key);
+    const meta = row.meta ?? (row.op_key.startsWith("refund:") ? spendMeta.get(spend) ?? null : null);
+    const book = spend.startsWith("book:")
+      ? booksByOp.get(spend) ?? null
+      : spend.startsWith("cover:") || spend.startsWith("regen:") || spend.startsWith("rewrite:")
+        ? booksById.get(spend.split(":")[1] ?? "") ?? null
+        : null;
+
+    let tier = numberOr(meta?.tier);
+    /* An upgrade row does not record its tier: only the latest one can be
+       named, from the tier the account is on now. */
+    if (row.reason === "tier_upgrade") {
+      tier = !upgradeSeen && options.currentTier ? options.currentTier : null;
+      upgradeSeen = true;
+    }
+
+    const facts: ActivityFacts = {
+      reason: row.reason,
+      delta: row.delta,
+      balanceAfter: row.balance_after,
+      bookId: book?.id ?? null,
+      bookTitle: book?.title?.trim() || null,
+      formatName: formatName(book?.format_slug) ?? formatName(meta?.format),
+      run: numberOr(meta?.run) ?? (spend.startsWith("cover:") ? numberOr(spend.split(":")[2]) : null),
+      tier,
+      chapter: numberOr(meta?.chapter),
+      refunded: row.reason === "payment_refunded" ? numberOr(meta?.refunded) : null,
+      currency: row.reason === "payment_refunded" && typeof meta?.currency === "string" ? meta.currency : null,
+    };
+    return {
+      ...facts,
+      id: row.id,
+      at: row.created_at,
+      relative: relativeDay(row.created_at, now),
+      display: SET_REASONS.has(row.reason) ? "set" : "delta",
+      ...activityCopy(facts),
+    };
+  });
 }

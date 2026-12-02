@@ -169,6 +169,8 @@ export async function* streamChapter(input: {
   chapterIndex: number;
   chapterTotal: number;
   previousTitles: string[];
+  /** A chapter regeneration's optional wish from the author (see chapterUserPrompt). */
+  authorNote?: string;
   /** Aborting it stops the OpenAI stream mid-chapter instead of paying for the rest. */
   signal?: AbortSignal;
 }): AsyncGenerator<string> {
@@ -196,6 +198,7 @@ export async function* streamChapter(input: {
           chapterIndex: input.chapterIndex,
           chapterTotal: input.chapterTotal,
           previousTitles: input.previousTitles,
+          authorNote: input.authorNote,
         }),
       },
     ],

@@ -320,6 +320,17 @@ export function hasUnsavedChapters(bookId: string): boolean {
 }
 
 /**
+ * The newest version of a chapter this tab knows of: the one its last
+ * confirmed save returned, or `known` (the page's copy) when that is newer.
+ * Read right after flushChapterSaves, it is the version a request that
+ * must build on the saved text (a regeneration, a switch back) sends.
+ */
+export function latestChapterVersion(chapterId: string, known: string | null): string | null {
+  const saved = syncs.get(chapterId)?.version ?? null;
+  return isNewer(saved, known) ? saved : known;
+}
+
+/**
  * Sends every chapter of this book that has unsaved text, now, and waits for
  * the answers (at most `timeoutMs`). "saved" means everything typed is on
  * the server, so a page that reads the chapters will show it.
@@ -363,6 +374,7 @@ export function ChapterEditor({
   version,
   onSaved,
   onDraft,
+  readOnly = false,
 }: {
   bookId: string;
   chapterId: string;
@@ -373,6 +385,8 @@ export function ChapterEditor({
   onSaved: (chapterId: string, markdown: string, version: string | null) => void;
   /** Called on every edit with the current markdown, for a live preview. */
   onDraft?: (chapterId: string, markdown: string) => void;
+  /** Shown but not editable: Scribe is rewriting this chapter or the book. */
+  readOnly?: boolean;
 }) {
   const [{ sync, startText }] = useState(() => {
     const record = syncFor(bookId, chapterId, version);
@@ -399,6 +413,7 @@ export function ChapterEditor({
       extensions: chapterExtensions(),
       content: startText,
       contentType: "markdown",
+      editable: !readOnly,
       immediatelyRender: false,
       editorProps: {
         attributes: {
@@ -434,6 +449,10 @@ export function ChapterEditor({
     };
   }, [sync]);
 
+  useEffect(() => {
+    if (editor && editor.isEditable === readOnly) editor.setEditable(!readOnly);
+  }, [editor, readOnly]);
+
   const active = useEditorState({
     editor,
     selector: ({ editor: e }) =>
@@ -463,8 +482,8 @@ export function ChapterEditor({
   ];
 
   return (
-    <div>
-      <div className="sticky top-0 z-10 -mx-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-background/95 px-2 py-1.5 backdrop-blur">
+    <div aria-busy={readOnly || undefined} className={cn(readOnly && "opacity-60")}>
+      <div hidden={readOnly} className="sticky top-0 z-10 -mx-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-background/95 px-2 py-1.5 backdrop-blur">
         <div role="toolbar" aria-label="Formatting" className="flex flex-wrap gap-0.5">
           {tools.map((tool) => (
             <button

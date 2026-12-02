@@ -38,6 +38,10 @@ export type BookRow = {
   settings?: ColoringSettings | null;
   /** The writing run that holds the book, or the mark a Stop left (migration 0017). */
   run_id?: string | null;
+  /** The whole-book regeneration in progress (its credit op), and whether a
+      generate call has claimed it yet (migration 0018). Absent before 0018. */
+  regen_op?: string | null;
+  regen_started?: boolean | null;
   created_at: string;
   updated_at: string;
 };
@@ -49,6 +53,11 @@ export type ChapterRow = {
   title: string;
   body: string;
   status: "pending" | "writing" | "ready" | "failed";
+  /** Migration 0018. Server-only: never sent to the page (map fields explicitly). */
+  previous_body?: string | null;
+  regen_backup?: string | null;
+  rewrite_op?: string | null;
+  rewrite_started_at?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -301,6 +310,8 @@ export async function claimBookRun(
     runId: string;
     /** run_id as the caller read it; undefined when the column is missing. */
     seenRunId: string | null | undefined;
+    /** A whole-book regeneration: mark that Scribe started on it (migration 0018). */
+    markRegenStarted?: boolean;
   },
 ): Promise<boolean> {
   const now = new Date();
@@ -312,6 +323,7 @@ export async function claimBookRun(
         error: null,
         updated_at: now.toISOString(),
         ...(useRunId ? { run_id: input.runId } : {}),
+        ...(input.markRegenStarted ? { regen_started: true } : {}),
       })
       .eq("id", bookId);
     query = input.stale
@@ -450,6 +462,26 @@ export async function touchChapter(chapterId: string): Promise<void> {
     .eq("id", chapterId)
     .eq("status", "writing");
   if (error) throw new Error(error.message);
+}
+
+/**
+ * Saves a chapter the run has just written, but only while it still holds
+ * it (status "writing"). False when it was let go meanwhile: a Stop put it
+ * back to pending, or a cancelled regeneration restored its earlier text. A
+ * late run can then never overwrite a chapter that someone else settled.
+ */
+export async function saveWrittenChapter(
+  chapterId: string,
+  patch: { title: string; body: string; status: "ready" },
+): Promise<boolean> {
+  const { data, error } = await admin()
+    .from("chapters")
+    .update({ ...patch, updated_at: new Date().toISOString() })
+    .eq("id", chapterId)
+    .eq("status", "writing")
+    .select("id");
+  if (error) throw new Error(error.message);
+  return (data?.length ?? 0) > 0;
 }
 
 /**
@@ -680,4 +712,243 @@ export async function getUserBookStats(userId: string): Promise<UserBookStats> {
     wordsWritten,
     readyBooks: books.filter((book) => book.status === "ready").length,
   };
+}
+
+/* ── Paid regeneration (migration 0018) ─────────────────────────────────
+   Every function below moves credits inside the database, in the same
+   transaction as the change to the book: see supabase/migrations/
+   0018_regeneration.sql. Before that migration is applied, the functions
+   and columns do not exist: the calls throw RegenUnavailableError, which
+   the routes answer as 503 "regen_unavailable" with nothing charged. */
+
+/** How long a chapter regeneration may hold its chapter before it counts as dead. */
+export const REWRITE_LOCK_MS = 6 * 60_000;
+
+/** True while a chapter regeneration holds this chapter (and has not expired). */
+export function rewriteLocked(chapter: Pick<ChapterRow, "rewrite_started_at">): boolean {
+  const started = Date.parse(chapter.rewrite_started_at ?? "");
+  return Number.isFinite(started) && Date.now() - started < REWRITE_LOCK_MS;
+}
+
+/** Migration 0018 has not been applied: regeneration is unavailable, nothing was charged. */
+export class RegenUnavailableError extends Error {
+  constructor(detail: string) {
+    super(`regeneration unavailable (run supabase/migrations/0018_regeneration.sql): ${detail}`);
+    this.name = "RegenUnavailableError";
+  }
+}
+
+let warnedRegenMissing = false;
+
+function regenFailure(name: string, error: { message?: string; code?: string }): Error {
+  const message = error.message ?? "";
+  // PGRST202: function not found in the schema cache; 42883: undefined function; 42703: undefined column.
+  if (
+    error.code === "PGRST202" ||
+    error.code === "42883" ||
+    error.code === "42703" ||
+    /could not find the function|does not exist|regen_op|regen_started|previous_body|regen_backup|rewrite_op|rewrite_started_at/i.test(
+      message,
+    )
+  ) {
+    if (!warnedRegenMissing) {
+      warnedRegenMissing = true;
+      console.error(`${name}: migration 0018 missing — run supabase/migrations/0018_regeneration.sql`, message);
+    }
+    return new RegenUnavailableError(message);
+  }
+  return new Error(`${name}: ${message}`);
+}
+
+function firstRow<T>(data: unknown): T | null {
+  return ((Array.isArray(data) ? data[0] : data) as T | null) ?? null;
+}
+
+export type StartBookRegenOutcome =
+  | "armed"
+  | "held"
+  | "spent"
+  | "busy"
+  | "empty"
+  | "insufficient"
+  | "not_found";
+
+/** Checks, spends and arms a whole-book regeneration in one transaction. */
+export async function startBookRegeneration(input: {
+  bookId: string;
+  userId: string;
+  op: string;
+  amount: number;
+  meta: Record<string, unknown>;
+}): Promise<{ outcome: StartBookRegenOutcome; balance: number }> {
+  const { data, error } = await admin().rpc("start_book_regeneration", {
+    p_book: input.bookId,
+    p_user: input.userId,
+    p_op: input.op,
+    p_amount: input.amount,
+    p_meta: input.meta,
+  });
+  if (error) throw regenFailure("start_book_regeneration", error);
+  const row = firstRow<{ outcome: StartBookRegenOutcome; balance: number }>(data);
+  if (!row) throw new Error("start_book_regeneration: no result");
+  return { outcome: row.outcome, balance: Number(row.balance ?? 0) };
+}
+
+/**
+ * Ends a whole-book regeneration ("done", "rollback" or "cancel"; see the
+ * migration). newChapters is -1 when the database refused (not this run,
+ * a live run still holds the book, …).
+ */
+export async function endBookRegeneration(
+  bookId: string,
+  userId: string,
+  op: string,
+  outcome: "done" | "rollback" | "cancel",
+  runId: string | null = null,
+): Promise<{ newChapters: number; refunded: number }> {
+  const { data, error } = await admin().rpc("end_book_regeneration", {
+    p_book: bookId,
+    p_user: userId,
+    p_op: op,
+    p_outcome: outcome,
+    p_run: runId,
+  });
+  if (error) throw regenFailure("end_book_regeneration", error);
+  const row = firstRow<{ new_chapters: number; refunded: number }>(data);
+  if (!row) throw new Error("end_book_regeneration: no result");
+  return { newChapters: Number(row.new_chapters), refunded: Number(row.refunded ?? 0) };
+}
+
+export type StartChapterRewriteOutcome =
+  | "claimed"
+  | "in_progress"
+  | "done"
+  | "spent"
+  | "busy"
+  | "conflict"
+  | "insufficient"
+  | "not_found";
+
+/** Checks, spends and claims a chapter regeneration in one transaction. */
+export async function startChapterRewrite(input: {
+  bookId: string;
+  chapterId: string;
+  userId: string;
+  op: string;
+  amount: number;
+  baseUpdatedAt: string;
+  meta: Record<string, unknown>;
+}): Promise<{ outcome: StartChapterRewriteOutcome; balance: number; body: string | null; updatedAt: string | null }> {
+  const { data, error } = await admin().rpc("start_chapter_rewrite", {
+    p_book: input.bookId,
+    p_chapter: input.chapterId,
+    p_user: input.userId,
+    p_op: input.op,
+    p_amount: input.amount,
+    p_base: input.baseUpdatedAt,
+    p_meta: input.meta,
+  });
+  if (error) throw regenFailure("start_chapter_rewrite", error);
+  const row = firstRow<{
+    outcome: StartChapterRewriteOutcome;
+    balance: number;
+    body: string | null;
+    updated_at: string | null;
+  }>(data);
+  if (!row) throw new Error("start_chapter_rewrite: no result");
+  return {
+    outcome: row.outcome,
+    balance: Number(row.balance ?? 0),
+    body: row.body ?? null,
+    updatedAt: row.updated_at ?? null,
+  };
+}
+
+/** Saves the new text of a chapter regeneration (see the migration for the three outcomes). */
+export async function finishChapterRewrite(
+  chapterId: string,
+  op: string,
+  baseUpdatedAt: string,
+  body: string,
+): Promise<{ outcome: "saved" | "kept_yours" | "lost"; updatedAt: string | null }> {
+  const { data, error } = await admin().rpc("finish_chapter_rewrite", {
+    p_chapter: chapterId,
+    p_op: op,
+    p_base: baseUpdatedAt,
+    p_new: body,
+  });
+  if (error) throw regenFailure("finish_chapter_rewrite", error);
+  const row = firstRow<{ outcome: "saved" | "kept_yours" | "lost"; updated_at: string | null }>(data);
+  if (!row) throw new Error("finish_chapter_rewrite: no result");
+  return { outcome: row.outcome, updatedAt: row.updated_at ?? null };
+}
+
+/**
+ * Lets go of a chapter regeneration that did not finish, and refunds it,
+ * but only if its lock was still held: a finished rewrite is never refunded.
+ * Returns the credits given back.
+ */
+export async function failChapterRewrite(
+  userId: string,
+  chapterId: string,
+  op: string,
+  reason = "chapter_rewrite_failed",
+): Promise<number> {
+  const { data, error } = await admin().rpc("fail_chapter_rewrite", {
+    p_user: userId,
+    p_chapter: chapterId,
+    p_op: op,
+    p_reason: reason,
+  });
+  if (error) throw regenFailure("fail_chapter_rewrite", error);
+  return Number(data ?? 0);
+}
+
+/**
+ * "Switch back": swaps each chapter's text with its previous version (one
+ * chapter, or every chapter that has one). -1 when the book is not ready or
+ * a regeneration is in progress.
+ */
+export async function swapPreviousBodies(
+  bookId: string,
+  userId: string,
+  chapterId: string | null = null,
+  baseUpdatedAt: string | null = null,
+): Promise<number> {
+  const { data, error } = await admin().rpc("swap_previous_bodies", {
+    p_book: bookId,
+    p_user: userId,
+    p_chapter: chapterId,
+    p_base: baseUpdatedAt,
+  });
+  if (error) throw regenFailure("swap_previous_bodies", error);
+  return Number(data ?? 0);
+}
+
+/**
+ * A chapter regeneration whose function the platform killed leaves its lock
+ * behind. Once expired, it is refunded here, exactly once (the database
+ * clears the lock and refunds in one step). Called when the studio loads
+ * and when the book is read. Never throws: before migration 0018 there is
+ * nothing to settle.
+ */
+export async function settleExpiredRewrites(bookId: string, userId: string): Promise<number> {
+  try {
+    const { data, error } = await admin()
+      .from("chapters")
+      .select("id, rewrite_op, rewrite_started_at")
+      .eq("book_id", bookId)
+      .not("rewrite_started_at", "is", null)
+      .lt("rewrite_started_at", new Date(Date.now() - REWRITE_LOCK_MS).toISOString());
+    if (error) throw regenFailure("settle_expired_rewrites", error);
+    let settled = 0;
+    for (const row of (data ?? []) as { id: string; rewrite_op: string | null }[]) {
+      if (!row.rewrite_op) continue;
+      settled += await failChapterRewrite(userId, row.id, row.rewrite_op, "chapter_rewrite_failed");
+    }
+    return settled;
+  } catch (error) {
+    if (!(error instanceof RegenUnavailableError)) console.error("settle expired rewrites failed", error);
+    return 0;
+  }
 }

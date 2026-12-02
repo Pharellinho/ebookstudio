@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
-import { getBookForUser, getChapter, updateChapter } from "@/lib/books";
+import { getBookForUser, getChapter, rewriteLocked, updateChapter } from "@/lib/books";
 import { cleanModelText } from "@/lib/generation/clean";
 import { openaiConfigured } from "@/lib/generation/openai";
 import {
@@ -55,6 +55,15 @@ export async function POST(request: Request, { params }: Params) {
   const chapter = await getChapter(chapterId);
   if (!chapter || chapter.book_id !== book.id) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
+  }
+
+  /* A regeneration in progress (the whole book, or this chapter) owns the
+     text until it ends. */
+  if (book.regen_op) {
+    return NextResponse.json({ error: "regenerating" }, { status: 409 });
+  }
+  if (rewriteLocked(chapter)) {
+    return NextResponse.json({ error: "generating" }, { status: 409 });
   }
 
   let body: unknown;

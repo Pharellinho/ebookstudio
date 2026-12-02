@@ -31,7 +31,9 @@ function deleteNoteFor(book: BookRow, freeBookSpent: boolean): DeleteNote | unde
   if (!book.credit_op) return freeBookSpent ? "free-book" : undefined;
   if ((book.credits_charged ?? 0) <= 0) return undefined;
   const hasCover = (book.cover_candidates ?? []).length > 0 || Boolean(book.cover_url);
-  const made = book.format_slug === "coloring-book" ? book.status !== "draft" : book.status === "ready";
+  // A book being regenerated was finished before: its credits were surely used.
+  const made =
+    book.format_slug === "coloring-book" ? book.status !== "draft" : book.status === "ready" || Boolean(book.regen_op);
   return made || hasCover ? "credits-spent" : "credits-if-made";
 }
 
@@ -191,7 +193,7 @@ export default async function DashboardPage() {
             const card = (
               <>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-primary-strong">
-                  {format?.name ?? book.format_slug} · {book.status}
+                  {format?.name ?? book.format_slug} · {book.regen_op ? "Regenerating" : book.status}
                 </p>
                 <p className="mt-2 font-display text-base font-bold line-clamp-2">
                   {book.title ?? book.idea}
@@ -212,7 +214,7 @@ export default async function DashboardPage() {
                   <Link href={`/coloring/${book.id}`} className={cardClass}>
                     {card}
                   </Link>
-                ) : book.status === "ready" ? (
+                ) : book.status === "ready" || book.regen_op ? (
                   <Link href={`/studio/${book.id}`} className={cardClass}>
                     {card}
                   </Link>

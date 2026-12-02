@@ -22,7 +22,9 @@ function deleteNoteFor(book: BookRow, freeBookSpent: boolean): DeleteNote | unde
   if (!book.credit_op) return freeBookSpent ? "free-book" : undefined;
   if ((book.credits_charged ?? 0) <= 0) return undefined;
   const hasCover = (book.cover_candidates ?? []).length > 0 || Boolean(book.cover_url);
-  const made = book.format_slug === "coloring-book" ? book.status !== "draft" : book.status === "ready";
+  // A book being regenerated was finished before: its credits were surely used.
+  const made =
+    book.format_slug === "coloring-book" ? book.status !== "draft" : book.status === "ready" || Boolean(book.regen_op);
   return made || hasCover ? "credits-spent" : "credits-if-made";
 }
 
@@ -104,14 +106,16 @@ export default async function BooksPage() {
                   </span>
                   <span
                     className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${
-                      book.status === "ready"
+                      book.regen_op
+                        ? "border-primary/40 bg-primary-soft text-primary-strong"
+                        : book.status === "ready"
                         ? "border-foreground bg-primary/20"
                         : book.status === "failed"
                           ? "border-destructive/40 bg-destructive/10 text-destructive"
                           : "border-border bg-muted"
                     }`}
                   >
-                    {statusLabel[book.status] ?? book.status}
+                    {book.regen_op ? "Regenerating" : (statusLabel[book.status] ?? book.status)}
                   </span>
                 </div>
                 <h2 className="mt-3 font-display text-lg font-bold line-clamp-2">
@@ -139,7 +143,7 @@ export default async function BooksPage() {
                   <Link href={`/coloring/${book.id}`} className={cardClass}>
                     {card}
                   </Link>
-                ) : book.status === "ready" ? (
+                ) : book.status === "ready" || book.regen_op ? (
                   <Link href={`/studio/${book.id}`} className={cardClass}>
                     {card}
                   </Link>

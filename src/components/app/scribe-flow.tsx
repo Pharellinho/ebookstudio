@@ -38,6 +38,10 @@ export type ResumeBook = {
   subtitle: string;
   outline: { title: string; summary: string }[];
   chapters: { position: number; title: string; body: string; done: boolean }[];
+  /** A paid whole-book regeneration in progress: same outline, every chapter written again. */
+  regenerating?: boolean;
+  /** Start writing as soon as the page opens (the studio has just armed a regeneration). */
+  autoStart?: boolean;
 };
 
 /* The line under each suggested title is its subtitle: the book keeps it,
@@ -138,7 +142,34 @@ const ERROR_TEXT: Record<string, string> = {
   network: "Your connection seems to be down. Check it, then try again.",
   connection_lost:
     "The connection to Scribe dropped and didn't come back. Every finished chapter is saved: press Resume writing to pick up where it stopped.",
+  generating: "Scribe is busy with this book right now. Try again when it's done.",
+  regenerating: "Scribe is busy with this book right now. Try again when it's done.",
+  outline_mismatch:
+    "This book's chapters no longer match its plan, so it can't be regenerated as a whole. Regenerate chapters one by one instead.",
+  regen_unavailable: "Regenerating is unavailable right now. Nothing was charged.",
+  not_regenerating: "This book isn't being regenerated any more. Opening the studio…",
 };
+
+/* An "error" event from the writing stream, with what the server said
+   about it (a regeneration says whether the book was put back and refunded). */
+class StreamError extends Error {
+  constructor(
+    code: string,
+    readonly detail: Record<string, unknown>,
+  ) {
+    super(code);
+    this.name = "StreamError";
+  }
+}
+
+/* How a regeneration ended on this page, when it did not simply finish. */
+type RegenEnd =
+  | { kind: "restored"; refunded: number }
+  | { kind: "failed" }
+  | { kind: "cancelled"; kept: number; refunded: number }
+  /* The book was seen ready again without this page's stream saying how the
+     regeneration ended (finished, rolled back or cancelled elsewhere). */
+  | { kind: "ended" };
 
 function friendlyError(raw: unknown): string {
   // fetch() itself failed: offline, or the connection was reset.
@@ -306,8 +337,25 @@ export function ScribeFlow({
   const [step, setStep] = useState<Step>(resume ? "writing" : "idea");
   const [idea, setIdea] = useState(resume?.idea ?? "");
   const [statusLine, setStatusLine] = useState(
-    resume ? (resume.running ? "Scribe is still writing." : "Generation stopped.") : "Scribe is listening.",
+    resume
+      ? resume.running
+        ? "Scribe is still writing."
+        : resume.regenerating
+          ? resume.status === "failed"
+            ? "The regeneration couldn't finish."
+            : "Regeneration paused."
+          : "Generation stopped."
+      : "Scribe is listening.",
   );
+  /* A paid regeneration of a finished book: same writing screen, but it
+     never goes back to the outline, and it ends in the studio. */
+  const regenerating = Boolean(resume?.regenerating);
+  const [regenEnd, setRegenEnd] = useState<RegenEnd | null>(
+    resume?.regenerating && resume.status === "failed" ? { kind: "failed" } : null,
+  );
+  const [cancelling, setCancelling] = useState(false);
+  const autoStarted = useRef(false);
+  const writingLine = regenerating ? "Scribe is rewriting your book…" : "Scribe is writing your book…";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -421,6 +469,15 @@ export function ScribeFlow({
           await pause(WATCH_POLL_MS, watch.signal);
           const saved = await readSavedBook(bookId, watch.signal);
           if (!saved) continue;
+          /* Ready again during a regeneration may mean finished, rolled back
+             or cancelled: never claim the new version is done. */
+          if (regenerating && saved.status === "ready") {
+            setStopped(true);
+            setElsewhere(null);
+            setRegenEnd({ kind: "ended" });
+            setStatusLine("Scribe has stopped working on this book.");
+            return;
+          }
           setLiveChapters((prev) => withSaved(prev, saved));
           if (saved.status === "ready") {
             setStopped(false);
@@ -441,7 +498,7 @@ export function ScribeFlow({
       }
     })();
     return () => watch.abort();
-  }, [elsewhere, bookId, busy]);
+  }, [elsewhere, bookId, busy, regenerating]);
 
   /* The book is written. Open the studio as soon as the cover is settled —
      arrived or given up — so the reader lands on both at once. A cover that
@@ -623,7 +680,9 @@ export function ScribeFlow({
         chapter.status === "writing" ? { ...chapter, status: "pending", body: "" } : chapter,
       ),
     );
-    setStatusLine(where === "running" ? "Scribe is still writing." : "Generation stopped.");
+    setStatusLine(
+      where === "running" ? "Scribe is still writing." : regenerating ? "Regeneration paused." : "Generation stopped.",
+    );
   }
 
   /* Streams one generation run for an existing book. A resume calls this
@@ -641,7 +700,7 @@ export function ScribeFlow({
     setError(null);
     setStopped(false);
     setElsewhere(null);
-    if (!waiting) setStatusLine("Scribe is writing your book…");
+    if (!waiting) setStatusLine(writingLine);
     setStep("writing");
 
     /* Named before it is sent: a Stop in the second it takes the server to
@@ -680,7 +739,7 @@ export function ScribeFlow({
         throw new Error(code);
       }
       accepted = true;
-      setStatusLine("Scribe is writing your book…");
+      setStatusLine(writingLine);
       setWritingLabel("");
 
       const reader = generateRes.body.getReader();
@@ -788,7 +847,7 @@ export function ScribeFlow({
             settled = true;
             liveRun.current = null;
             setStep("done");
-            setStatusLine("Scribe finished your book.");
+            setStatusLine(regenerating ? "Scribe finished the new version." : "Scribe finished your book.");
             setBusy(false);
             setWritingLabel("");
           }
@@ -798,7 +857,7 @@ export function ScribeFlow({
              visible to the reader. */
           if (event === "paused") {
             setStatusLine(
-              `Scribe is writing your book… (${Number(data.nextPosition) + 1} of ${Number(data.total)})`,
+              `${writingLine} (${Number(data.nextPosition) + 1} of ${Number(data.total)})`,
             );
             void streamGeneration(id, controller);
             return;
@@ -815,7 +874,7 @@ export function ScribeFlow({
 
           if (event === "error") {
             // The server sends a code; its raw provider message stays in its log.
-            throw new Error(String(data.code ?? data.message ?? "generation_failed"));
+            throw new StreamError(String(data.code ?? data.message ?? "generation_failed"), data);
           }
         }
       }
@@ -846,6 +905,23 @@ export function ScribeFlow({
         showStopped("running");
         return;
       }
+      /* A regeneration never goes back to the outline (it is fixed): any
+         refusal or failure leaves the writing screen, paused, with its own
+         way out. A failure the server rolled back says so. */
+      if (regenerating) {
+        showStopped(null);
+        if (err instanceof StreamError && err.detail.regen === true) {
+          setRegenEnd(
+            err.detail.restored === true
+              ? { kind: "restored", refunded: Number(err.detail.refunded ?? 0) }
+              : { kind: "failed" },
+          );
+          setStatusLine("The regeneration couldn't finish.");
+          return;
+        }
+        setError(friendlyError(err));
+        return;
+      }
       setError(friendlyError(err));
       setStep("outline");
       setStatusLine("Scribe is ready when you are.");
@@ -867,6 +943,12 @@ export function ScribeFlow({
         await pause(WATCH_POLL_MS, controller.signal);
         const saved = await readSavedBook(id, controller.signal);
         if (!saved) continue;
+        if (regenerating && saved.status === "ready") {
+          showStopped(null);
+          setRegenEnd({ kind: "ended" });
+          setStatusLine("Scribe has stopped working on this book.");
+          return;
+        }
         setLiveChapters((prev) => withSaved(prev, saved));
         if (saved.status === "ready") {
           liveRun.current = null;
@@ -936,14 +1018,84 @@ export function ScribeFlow({
      already has one (the welcome cover, or covers from the studio) never
      asks for another. */
   function welcomeCoverIfMissing(id: string) {
-    if (resume?.hasCover) return;
+    if (resume?.hasCover || resume?.regenerating) return;
     void startWelcomeCover(id);
   }
 
   async function resumeGeneration() {
     if (!bookId) return;
+    setRegenEnd(null);
     welcomeCoverIfMissing(bookId);
     await streamGeneration(bookId, freshController(), Date.now() + RESTART_WAIT_MS);
+  }
+
+  /* The studio has just armed (and charged) a regeneration and sent the
+     author here: start writing at once, exactly once. Deferred, and the
+     timer cleared on cleanup, so a development double mount never starts
+     a run only to abort it. The address then drops start=1, so a reload
+     shows the paused screen instead of starting again. */
+  useEffect(() => {
+    if (!resume?.autoStart || !resume.regenerating || resume.running || autoStarted.current) return;
+    const timer = window.setTimeout(() => {
+      autoStarted.current = true;
+      window.history.replaceState(null, "", `/create?resume=${resume.id}`);
+      void resumeGeneration();
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // resumeGeneration reads the latest state through refs; the guard keeps it to one start.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resume]);
+
+  /* Ends a regeneration that is not running. Paused: the chapters already
+     rewritten keep their new text, the others get theirs back. Failed (its
+     automatic rollback could not run): put back exactly as it was and
+     refunded. A run that is still letting go of the book is asked to stop
+     first, then the server is asked again every few seconds. */
+  async function endRegeneration() {
+    if (!bookId || cancelling) return;
+    setCancelling(true);
+    setError(null);
+    stopRequested.current = true;
+    const run = liveRun.current;
+    liveRun.current = null;
+    generation.current?.abort();
+    await requestServerStop(bookId, run?.attempt);
+    const giveUpAt = Date.now() + RESTART_WAIT_MS;
+    try {
+      while (true) {
+        const res = await fetch(`/api/books/${bookId}/regenerate`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        const json = await readReply<{ restored: boolean; kept: number; refunded: number }>(res);
+        if (res.ok) {
+          setRegenEnd(
+            json.restored
+              ? { kind: "restored", refunded: Number(json.refunded ?? 0) }
+              : { kind: "cancelled", kept: Number(json.kept ?? 0), refunded: Number(json.refunded ?? 0) },
+          );
+          setStatusLine(json.restored ? "Your book is back as it was." : "Regeneration cancelled.");
+          return;
+        }
+        const code = failureCode(res, json);
+        if (code === "generating" && Date.now() < giveUpAt) {
+          setStatusLine("Waiting for Scribe to stop…");
+          await new Promise((resolve) => window.setTimeout(resolve, RESTART_POLL_MS));
+          continue;
+        }
+        if (code === "not_regenerating") {
+          router.push(`/studio/${bookId}`);
+          return;
+        }
+        setError(friendlyError(code));
+        return;
+      }
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setCancelling(false);
+    }
   }
 
   /* The book is being written somewhere else (another tab, or a run that has
@@ -1421,7 +1573,7 @@ export function ScribeFlow({
                   {balance < credits ? (
                     <p className="mt-1 text-xs text-muted-foreground">
                       Not enough for this format.{" "}
-                      <a href="/account#plan-heading" className="font-semibold text-foreground underline underline-offset-4">
+                      <a href="/account?tab=plan#change-tier" className="font-semibold text-foreground underline underline-offset-4">
                         Move up a tier
                       </a>{" "}
                       or wait for your renewal, when your balance is reset.
@@ -1452,8 +1604,9 @@ export function ScribeFlow({
           {step === "writing" || step === "done" ? (
             <>
               <p className="text-sm">
-                Building <span className="font-semibold">{finalTitle}</span> —{" "}
-                {outlineChapters.length} chapters. Watch it come together below.
+                {regenerating ? "Rewriting" : "Building"} <span className="font-semibold">{finalTitle}</span> —{" "}
+                {outlineChapters.length} chapters
+                {regenerating ? ", from the same outline." : ". Watch it come together below."}
               </p>
 
               <div className="grid gap-4 lg:grid-cols-[220px_1fr]">
@@ -1530,7 +1683,9 @@ export function ScribeFlow({
                     ) : (
                       <>
                         <Check className="size-3.5 text-emerald-700" aria-hidden="true" />
-                        Your book is ready. Opening the studio…
+                        {regenerating
+                          ? "Scribe finished the new version. Opening the studio…"
+                          : "Your book is ready. Opening the studio…"}
                       </>
                     )}
                   </span>
@@ -1544,6 +1699,49 @@ export function ScribeFlow({
                       <ArrowRight className="size-3.5" aria-hidden="true" />
                     </button>
                   ) : null}
+                </div>
+              ) : regenerating && regenEnd ? (
+                <RegenEndPanel
+                  end={regenEnd}
+                  busy={busy || cancelling}
+                  onStudio={() => bookId && router.push(`/studio/${bookId}`)}
+                  onRetry={() => void resumeGeneration()}
+                  onRestore={() => void endRegeneration()}
+                />
+              ) : regenerating && stopped && !elsewhere ? (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/30 bg-primary-soft px-4 py-3 text-sm"
+                >
+                  <span className="font-medium">
+                    Regeneration paused — the chapters already rewritten are saved.
+                  </span>
+                  <span className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                    <button
+                      type="button"
+                      disabled={busy || cancelling}
+                      onClick={() => void endRegeneration()}
+                      className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-border bg-background px-4 py-2 text-xs font-semibold text-foreground hover:border-foreground disabled:opacity-60 sm:w-auto"
+                    >
+                      {cancelling ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
+                      Cancel and keep the old text
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || cancelling}
+                      onClick={() => void resumeGeneration()}
+                      className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:opacity-60 sm:w-auto"
+                    >
+                      {busy ? (
+                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <>
+                          Resume regeneration
+                          <ArrowRight className="size-3.5" aria-hidden="true" />
+                        </>
+                      )}
+                    </button>
+                  </span>
                 </div>
               ) : stopped ? (
                 <div
@@ -1575,13 +1773,17 @@ export function ScribeFlow({
                 </div>
               ) : (
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <button
-                    type="button"
-                    onClick={() => setStep("outline")}
-                    className="font-semibold hover:text-foreground"
-                  >
-                    Back to outline
-                  </button>
+                  {regenerating ? (
+                    <span />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setStep("outline")}
+                      className="font-semibold hover:text-foreground"
+                    >
+                      Back to outline
+                    </button>
+                  )}
                   <span className="inline-flex items-center gap-3 font-semibold">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -1610,6 +1812,86 @@ export function ScribeFlow({
           ) : null}
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * How a regeneration ended when it did not simply finish: put back and
+ * refunded, failed with the book still paid (try again, or restore and
+ * refund), or cancelled by the author.
+ */
+function RegenEndPanel({
+  end,
+  busy,
+  onStudio,
+  onRetry,
+  onRestore,
+}: {
+  end: RegenEnd;
+  busy: boolean;
+  onStudio: () => void;
+  onRetry: () => void;
+  onRestore: () => void;
+}) {
+  const studioButton = (
+    <button
+      type="button"
+      onClick={onStudio}
+      className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong sm:w-auto"
+    >
+      Back to the studio
+      <ArrowRight className="size-3.5" aria-hidden="true" />
+    </button>
+  );
+  if (end.kind === "failed") {
+    return (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/40 bg-background px-4 py-3 text-sm"
+      >
+        <span className="font-medium">
+          The regeneration couldn&apos;t finish. Try again for free, or put your book back as it was and get your
+          credits back.
+        </span>
+        <span className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onRestore}
+            className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-border bg-background px-4 py-2 text-xs font-semibold text-foreground hover:border-foreground disabled:opacity-60 sm:w-auto"
+          >
+            Restore my book and refund
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onRetry}
+            className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:opacity-60 sm:w-auto"
+          >
+            {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : "Try again (free)"}
+          </button>
+        </span>
+      </div>
+    );
+  }
+  const message =
+    end.kind === "ended"
+      ? "Scribe has stopped working on this book. Open the studio to see where it stands."
+      : end.kind === "restored"
+      ? end.refunded > 0
+        ? `The regeneration couldn't finish. Your book is back exactly as it was, and your ${end.refunded} credits are back.`
+        : "The regeneration couldn't finish. Your book is back exactly as it was; the credits had already expired with your last renewal."
+      : `Cancelled. ${end.kept} ${end.kept === 1 ? "chapter keeps its" : "chapters keep their"} new text, the rest are back as they were.${
+          end.refunded > 0 ? ` Scribe hadn't started, so your ${end.refunded} credits are back.` : ""
+        }`;
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/30 bg-primary-soft px-4 py-3 text-sm"
+    >
+      <span className="font-medium">{message}</span>
+      {studioButton}
     </div>
   );
 }

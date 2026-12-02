@@ -1,6 +1,14 @@
 import { NextResponse, after } from "next/server";
 import { auth } from "@clerk/nextjs/server";
-import { deleteBookForUser, getBookForUser, isRunStale, listChapters, updateBook } from "@/lib/books";
+import {
+  deleteBookForUser,
+  getBookForUser,
+  isRunStale,
+  listChapters,
+  rewriteLocked,
+  settleExpiredRewrites,
+  updateBook,
+} from "@/lib/books";
 import { resolveTheme, themesForFormat } from "@/lib/book-design";
 import { COVER_AUTHOR_MAX } from "@/lib/cover-rules";
 import { originAllowed } from "@/lib/request-origin";
@@ -29,6 +37,9 @@ export async function GET(_request: Request, { params }: Params) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
 
+  /* A chapter regeneration the platform killed is refunded here, once its
+     lock has expired, before the chapters are read. */
+  if (book.format_slug !== "coloring-book") await settleExpiredRewrites(book.id, userId);
   const chapters = await listChapters(book.id);
   /* Still being written right now (by any tab, or by a run finishing the
      chapter it holds), by the same definition the generate route uses. The
@@ -51,13 +62,21 @@ export async function GET(_request: Request, { params }: Params) {
       error: book.error,
       accent: book.accent ?? null,
       theme: resolveTheme(book.format_slug, book.theme, book.id).theme.id,
+      /* A whole-book regeneration in progress, and whether Scribe started on it. */
+      regenerating: Boolean(book.regen_op),
+      regenStarted: book.regen_started === true,
     },
+    /* Fields listed one by one: a chapter's earlier versions (previous_body,
+       regen_backup) never leave the server. */
     chapters: chapters.map((chapter) => ({
       id: chapter.id,
       position: chapter.position,
       title: chapter.title,
       body: chapter.body,
       status: chapter.status,
+      updatedAt: chapter.updated_at,
+      rewriting: rewriteLocked(chapter),
+      hasPrevious: Boolean(chapter.previous_body),
     })),
   });
 }
@@ -101,6 +120,17 @@ export async function DELETE(request: Request, { params }: Params) {
        has missed its heartbeats is dead, and deleting the book is safe. */
     return NextResponse.json({ error: "generating" }, { status: 409 });
   }
+  const ebookChapters = coloring ? [] : await listChapters(book.id);
+  /* A chapter regeneration is writing (and was paid for): its own call
+     settles it, refunded or saved, within a few minutes. */
+  if (ebookChapters.some((chapter) => rewriteLocked(chapter))) {
+    return NextResponse.json({ error: "generating" }, { status: 409 });
+  }
+  /* A paused whole-book regeneration: its credits come back only if Scribe
+     never started on it (same rule as Cancel). Once text has streamed, the
+     charge is kept, and its op is marked so it can never start again. */
+  const regenOp = !coloring && book.regen_op ? book.regen_op : null;
+  const refundRegen = Boolean(regenOp) && book.regen_started !== true;
 
   /* Credits paid for a book that never produced anything (no finished
      chapter, no drawn page) come back when it is deleted. Anything already
@@ -123,8 +153,7 @@ export async function DELETE(request: Request, { params }: Params) {
          first generate call. Once Scribe has started, text may have streamed
          to the page even if no chapter was saved "ready" (a Stop mid-chapter),
          so that book is no longer "nothing made". */
-      const chapters = await listChapters(book.id);
-      nothingMade = chapters.length === 0;
+      nothingMade = ebookChapters.length === 0;
     }
     /* A cover was drawn for it (the welcome cover is drawn alongside the
        first chapter): that image was paid to OpenAI, so the book is not
@@ -158,6 +187,16 @@ export async function DELETE(request: Request, { params }: Params) {
     // The charge is kept: its request can never make another book.
     await markPaidBookDeleted(userId, book.credit_op);
   }
+  let regenRefunded = 0;
+  if (regenOp && refundRegen) {
+    regenRefunded = await refundCredits(userId, regenOp, "regen_cancelled").catch((error) => {
+      console.error("regeneration refund on delete failed", error);
+      return 0;
+    });
+  } else if (regenOp) {
+    await markPaidBookDeleted(userId, regenOp);
+  }
+  refunded += regenRefunded;
   // The free book's request can never claim it again either.
   if (!book.credit_op && book.request_id) await sealFreeBook(userId, book.request_id);
 

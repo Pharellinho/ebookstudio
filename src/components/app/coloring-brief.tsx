@@ -319,7 +319,7 @@ export function ColoringBrief({
             {short ? (
               <p className="mt-1 text-xs text-muted-foreground">
                 Not enough credits.{" "}
-                <a href="/account#plan-heading" className="font-semibold text-foreground underline underline-offset-4">
+                <a href="/account?tab=plan#change-tier" className="font-semibold text-foreground underline underline-offset-4">
                   Move up a tier
                 </a>{" "}
                 or wait for your renewal.
