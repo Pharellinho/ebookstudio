@@ -9,6 +9,7 @@ import { parseColoringSettings } from "@/lib/coloring";
 import { listPages } from "@/lib/coloring-pages";
 import { markPaidBookDeleted, refundCredits, sealFreeBook } from "@/lib/billing/credits";
 import { removeBookExports } from "@/lib/export/delivery";
+import { removeBookFiles } from "@/lib/covers";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -136,6 +137,16 @@ export async function DELETE(request: Request, { params }: Params) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
 
+  /* The book is gone, so nothing can reach its files any more: its
+     downloadable exports, then every picture under its folder (covers,
+     coloring pages). Scheduled here, right after the delete, so it runs
+     even if the credit bookkeeping below fails; after() runs it once the
+     answer is sent, and neither step ever throws. */
+  after(async () => {
+    await removeBookExports(userId, book.id);
+    await removeBookFiles(userId, book.id);
+  });
+
   let refunded = 0;
   if (nothingMade && book.credit_op) {
     // What actually came back: 0 if those credits expired with a past cycle.
@@ -149,9 +160,6 @@ export async function DELETE(request: Request, { params }: Params) {
   }
   // The free book's request can never claim it again either.
   if (!book.credit_op && book.request_id) await sealFreeBook(userId, book.request_id);
-
-  // Its downloadable exports go too: nothing can reach them any more.
-  after(() => removeBookExports(userId, book.id));
 
   return NextResponse.json({ deleted: true, id: book.id, refunded });
 }

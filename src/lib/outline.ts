@@ -3,6 +3,25 @@ import { MAX_OUTLINE_CHAPTERS, getFormat, type BookOutline } from "@/lib/generat
 const MAX_TITLE_LENGTH = 300;
 const MAX_SUMMARY_LENGTH = 2000;
 
+/* Words only, lower case: "The Freelancer’s Quick Checklist." and "the
+   freelancer's quick checklist" read as the same words. */
+function comparable(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/**
+ * The subtitle a book keeps: the one given, or "" when it only repeats the
+ * title or a piece of it. A title with a colon is where this bit: "Your
+ * First Invoice: The Freelancer’s Quick Checklist" was saved with "The
+ * Freelancer’s Quick Checklist" for a subtitle, and printed twice.
+ */
+export function subtitleFor(title: string, subtitle: string): string {
+  const kept = subtitle.trim();
+  const said = comparable(kept);
+  if (!said) return "";
+  return ` ${comparable(title)} `.includes(` ${said} `) ? "" : kept;
+}
+
 /**
  * The most chapters a book of this format may have. A format is priced for
  * its own range ("5–7 chapters"), and every chapter is one paid OpenAI
@@ -63,5 +82,5 @@ export function parseOutline(
     chapters.push({ title: chapterTitle, summary });
   }
 
-  return { title, subtitle, chapters };
+  return { title, subtitle: subtitleFor(title, subtitle), chapters };
 }

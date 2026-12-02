@@ -66,6 +66,78 @@ export async function downloadCoverArt(path: string): Promise<Buffer | null> {
   return Buffer.from(await data.arrayBuffer());
 }
 
+/* Storage lists one folder level at a time, a page of entries at a time,
+   and removes at most a thousand paths per call. A book holds a few
+   hundred files at most; the cap on listings only stops a runaway walk. */
+const LIST_PAGE = 1000;
+const REMOVE_BATCH = 1000;
+const MAX_LISTINGS = 200;
+
+/**
+ * Every file under `folder` (which ends with "/"), sub-folders included.
+ * Everything is listed before anything is removed: removing while paging
+ * would shift the offsets and skip files.
+ */
+async function filesUnder(folder: string): Promise<string[]> {
+  const files: string[] = [];
+  const folders = [folder];
+  let listings = 0;
+  while (folders.length > 0) {
+    const path = folders.pop() as string;
+    for (let offset = 0; ; ) {
+      if (++listings > MAX_LISTINGS) {
+        console.error("storage walk stopped early", { folder, found: files.length });
+        return files;
+      }
+      const { data, error } = await admin()
+        .storage.from(COVER_BUCKET)
+        .list(path, { limit: LIST_PAGE, offset, sortBy: { column: "name", order: "asc" } });
+      if (error) throw new Error(error.message);
+      const items = data ?? [];
+      for (const item of items) {
+        if (!item.name || item.name.includes("/")) continue;
+        // A folder entry has no id.
+        if (item.id) files.push(`${path}${item.name}`);
+        else folders.push(`${path}${item.name}/`);
+      }
+      if (items.length < LIST_PAGE) break;
+      offset += items.length;
+    }
+  }
+  return files;
+}
+
+async function removePaths(paths: string[]): Promise<void> {
+  for (let start = 0; start < paths.length; start += REMOVE_BATCH) {
+    const { error } = await admin()
+      .storage.from(COVER_BUCKET)
+      .remove(paths.slice(start, start + REMOVE_BATCH));
+    if (error) throw new Error(error.message);
+  }
+}
+
+/**
+ * Deletes every file under one book's folder, `<user>/<book>/`: every cover
+ * drawn for it (chosen or not, welcome cover included), its coloring pages
+ * (`pages/`), and exports from before they moved to their own folder. For
+ * the book's DELETE route, once the row is gone and nothing can point at
+ * them again. Never throws: a file left behind is not worth failing a
+ * deletion over.
+ */
+export async function removeBookFiles(userId: string, bookId: string): Promise<void> {
+  /* Each must be one path segment, and the prefix ends with "/": it can
+     then only ever be this book's folder, never the start of another's. */
+  if (!userId || !bookId || userId.includes("/") || bookId.includes("/")) {
+    console.error("book files cleanup skipped: bad folder", { userId, bookId });
+    return;
+  }
+  try {
+    await removePaths(await filesUnder(`${userId}/${bookId}/`));
+  } catch (error) {
+    console.error("book files cleanup failed", { book: bookId }, error);
+  }
+}
+
 /**
  * Adds covers to a book without erasing one that another request added
  * meanwhile. The welcome cover, a run in another tab and each image of a run
@@ -75,7 +147,9 @@ export async function downloadCoverArt(path: string): Promise<Buffer | null> {
  * updated_at), and is tried again on a fresh read otherwise.
  *
  * A book with no chosen cover gets the first cover added. Returns null when
- * the book no longer exists.
+ * the book no longer exists, after removing the covers it was given: the
+ * book was deleted while they were drawn, its folder was emptied then, and
+ * nothing would ever remove these.
  */
 export async function appendCoverCandidates(
   bookId: string,
@@ -88,7 +162,19 @@ export async function appendCoverCandidates(
       .eq("id", bookId)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    if (!row) return null;
+    if (!row) {
+      // Only files inside this book's own folder, `<user>/<book>/...`.
+      const orphans = added
+        .map((candidate) => candidate.path)
+        .filter((path) => {
+          const parts = path.split("/");
+          return parts.length >= 3 && parts[1] === bookId;
+        });
+      await removePaths(orphans).catch((cleanupError) =>
+        console.error("cover cleanup after delete failed", { book: bookId }, cleanupError),
+      );
+      return null;
+    }
 
     const current = (row.cover_candidates as CoverCandidate[] | null) ?? [];
     const known = new Set(current.map((candidate) => candidate.path));

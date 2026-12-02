@@ -15,7 +15,7 @@ import {
   spendCredits,
 } from "@/lib/billing/credits";
 import type { BookRow } from "@/lib/books";
-import { parseOutline } from "@/lib/outline";
+import { parseOutline, subtitleFor } from "@/lib/outline";
 import { parseColoringSettings } from "@/lib/coloring";
 import { COVER_AUTHOR_MAX } from "@/lib/cover-rules";
 import {
@@ -166,6 +166,12 @@ export async function POST(request: Request) {
   if (outline === "invalid") {
     return NextResponse.json({ error: "invalid_outline" }, { status: 400 });
   }
+  /* One subtitle per book: the book's and its outline's are the same (the
+     writing run copies the outline's onto the book), and never the title or
+     a piece of it again. */
+  const bookSubtitle =
+    subtitleFor(outline?.title ?? title ?? "", subtitle ?? outline?.subtitle ?? "") || null;
+  const bookOutline = outline ? { ...outline, subtitle: bookSubtitle ?? "" } : null;
   const settings = parseColoringSettings(
     typeof body === "object" && body && "settings" in body ? (body as { settings: unknown }).settings : null,
   );
@@ -282,8 +288,8 @@ export async function POST(request: Request) {
       idea,
       formatSlug,
       title,
-      subtitle,
-      outline,
+      subtitle: bookSubtitle,
+      outline: bookOutline,
       coverAuthor: authorRaw || null,
       settings,
       status: "draft",

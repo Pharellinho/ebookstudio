@@ -1,6 +1,7 @@
 import "server-only";
 import type { EbookFormat } from "@/lib/content";
 import { GENERATION_MODEL, getOpenAI, sampling, logUsage } from "@/lib/generation/openai";
+import { subtitleFor } from "@/lib/outline";
 
 const IMAGE_MODEL = "gpt-image-2";
 
@@ -254,9 +255,9 @@ const UNIVERSAL =
 
 /**
  * The art director's brief, worked out by the text model before any picture
- * is drawn: which register the SUBJECT belongs to, what to show for it,
- * the subject's colour world with three variations of it, and a cover-length
- * subtitle.
+ * is drawn: which register the SUBJECT belongs to, what to show for it, and
+ * the subject's colour world with three variations of it. The subtitle is
+ * the book's own, never one the model writes.
  */
 export type CoverBrief = {
   register: CoverRegister;
@@ -275,22 +276,21 @@ export type CoverBrief = {
   /** Three variations INSIDE that world (saturated, deep, light), one per direction. */
   palettes: [string, string, string];
   mood: string;
-  /** The subtitle as it should appear on the cover: six words at most. */
+  /** The subtitle drawn on the cover: the book's saved one, word for word, or null. */
   coverSubtitle: string | null;
 };
 
-/* Six words at most, no trailing punctuation, and never a dangling "for"
-   or "and" left over from a cut. */
-const DANGLING = new Set(["for", "and", "to", "of", "the", "a", "an", "in", "on", "with", "your", "or", "but"]);
-function sixWords(text: string | null | undefined): string | null {
-  if (!text) return null;
-  const words = text.trim().replace(/[.!?]+$/, "").split(/\s+/).filter(Boolean);
-  if (words.length === 0) return null;
-  const kept = words.slice(0, 6);
-  while (kept.length > 1 && DANGLING.has(kept[kept.length - 1].toLowerCase().replace(/[^\p{L}]/gu, ""))) {
-    kept.pop();
-  }
-  return kept.join(" ").replace(/[,:;–—-]+$/, "");
+/* Past this many words a subtitle is too long to set legibly on a cover.
+   Titles are suggested with subtitles of eight words at most. */
+const COVER_SUBTITLE_MAX_WORDS = 10;
+
+/* The book's saved subtitle as the cover prints it: the same words, without
+   a closing full stop. One that does not fit is left off the cover rather
+   than cut or rewritten, so a book never shows two different subtitles. */
+function savedSubtitle(text: string | null | undefined): string | null {
+  const kept = (text ?? "").trim().replace(/\.+$/, "").trim();
+  if (!kept) return null;
+  return kept.split(/\s+/).length <= COVER_SUBTITLE_MAX_WORDS ? kept : null;
 }
 
 export async function coverBrief(input: {
@@ -326,7 +326,7 @@ Examples:
 - "Freelance rates survey 2026" → "institutional": an analysis, so typography.
 
 Return ONLY JSON:
-{"register":"...","subject":"...","activity":"...","metaphor":"...","why_abstract":"...","motifs":["...","...","...","...","..."],"palette_core":"...","palettes":["...","...","..."],"mood":"...","coverSubtitle":"..."}
+{"register":"...","subject":"...","activity":"...","metaphor":"...","why_abstract":"...","motifs":["...","...","...","...","..."],"palette_core":"...","palettes":["...","...","..."],"mood":"..."}
 - subject: never a scene that needs a screen, camera or mirror to show the person (filming oneself, a video call, a selfie): the image model draws those wrong. Show the person doing the physical part of the activity instead, with any screen dark. One sentence saying what the cover shows in this register's terms — the action for "action", the object for "object", the space for "place", the single metaphor for "concept", the typographic idea for "institutional", the line-art subject for "activity-book".
 - activity: ONLY for "action" — the precise thing the person is doing (omit the field otherwise).
 - metaphor: ONLY for "concept" — one single REAL object that can be photographed and genuinely stands for the idea (an hourglass, a closed door, a shut notebook, a key). Be strict: if nothing stands for the idea without explanation, return null. Never a chevron, a line, an arrow, a swoosh or an abstract shape.
@@ -335,7 +335,6 @@ Return ONLY JSON:
 - palette_core: the ONE palette the subject lives in, as "colour, colour, colour" — the colours a reader recognises the subject by before reading a word.
 - palettes: three VARIATIONS of palette_core, in this order: [0] the saturated version, [1] the dark and deep version, [2] the light version. Each as "colour, colour, colour", each unmistakably the same world as palette_core. Never three different worlds.
 - mood: three adjectives.
-- coverSubtitle: the subtitle rewritten for a cover, six words at most, saying what the title does not (the promise, the who, the how); it must not repeat words from the title. Null if there is none.
 COLOUR: colour is what makes a reader recognise the subject before the picture even registers. A book about social media lives in the warm, saturated colours of screens — coral, magenta, orange. A cookbook lives in the warm tones of food. A report lives in sober tones. NEVER leave the subject's colour world to get variety: vary the intensity, the depth and the lightness INSIDE that world. A night-blue or a cream cover for a social media book looks like a different book.
 BRANDS: never borrow the logo, the name, the wordmark or the graphic identity of a brand or a platform. Take the colour register of the DOMAIN (screens, food, paper), never the brand guidelines of a company. Do not mention brand logos or trademarked characters; describe the world in your own words.`,
       },
@@ -390,9 +389,7 @@ Chapters: ${input.chapterTitles.slice(0, 12).join(" | ") || "(none yet)"}`,
     paletteCore,
     palettes,
     mood: typeof parsed.mood === "string" ? parsed.mood : "confident, specific, considered",
-    coverSubtitle: sixWords(
-      typeof parsed.coverSubtitle === "string" ? parsed.coverSubtitle : input.subtitle,
-    ),
+    coverSubtitle: savedSubtitle(input.subtitle),
   };
   if (DEBUG_COVER_PROMPTS) {
     console.log("[cover] brief\n" + JSON.stringify(brief, null, 2));
@@ -414,7 +411,7 @@ export function fallbackCoverBrief(input: { idea: string; subtitle: string | nul
       "the subject's colours, light",
     ],
     mood: "specific, considered",
-    coverSubtitle: sixWords(input.subtitle),
+    coverSubtitle: savedSubtitle(input.subtitle),
   };
 }
 
@@ -479,17 +476,19 @@ export function coverPrompt(input: {
 
   const titleWords = input.title.trim().split(/\s+/).filter(Boolean);
   const longTitle = titleWords.length > 5;
+  // A book saved with its title's own words for a subtitle does not get them drawn twice.
+  const subtitle = subtitleFor(input.title, input.brief.coverSubtitle ?? "") || null;
   const textBlock = [
     `The title, large and dominant, spelled exactly: ${exact(input.title)}.`,
     longTitle
       ? `This title is long (${titleWords.length} words): do NOT set it in one size across many lines. Build a hierarchy — the two or three strongest words very large, the connecting words much smaller — so it reads as one shape, never as six equal lines.`
       : "",
-    input.brief.coverSubtitle
-      ? `The subtitle, smaller, directly under the title, spelled exactly: ${exact(input.brief.coverSubtitle)}.`
-      : "",
+    subtitle
+      ? `The subtitle, smaller, directly under the title, spelled exactly: ${exact(subtitle)}.`
+      : "No subtitle on this cover: do not add one.",
     input.author.trim()
       ? `The author's name, small, near the bottom, spelled exactly: ${exact(input.author.trim())}.`
-      : "No author name on this cover: title and subtitle only.",
+      : `No author name on this cover: ${subtitle ? "title and subtitle only" : "the title only"}.`,
   ]
     .filter(Boolean)
     .join(" ");

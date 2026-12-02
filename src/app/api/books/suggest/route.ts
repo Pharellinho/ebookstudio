@@ -96,10 +96,18 @@ export async function POST(request: Request) {
         typeof (body as { title: unknown }).title === "string"
           ? (body as { title: string }).title.trim()
           : "";
-      if (!title) {
+      // The subtitle picked (or typed) with the title: the book keeps it as is.
+      const subtitle =
+        typeof body === "object" &&
+        body &&
+        "subtitle" in body &&
+        typeof (body as { subtitle: unknown }).subtitle === "string"
+          ? (body as { subtitle: string }).subtitle.trim()
+          : "";
+      if (!title || title.length > 300 || subtitle.length > 300) {
         return NextResponse.json({ error: "invalid_title" }, { status: 400 });
       }
-      const outline = await planOutline({ idea, formatSlug, title });
+      const outline = await planOutline({ idea, formatSlug, title, subtitle });
       return NextResponse.json({ ok: true, outline });
     }
 

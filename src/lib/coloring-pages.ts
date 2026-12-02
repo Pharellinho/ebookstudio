@@ -324,8 +324,9 @@ export async function claimPage(id: string, fromStatuses: ColoringPageRow["statu
  * row, picture included, so a book whose drawn pages were all removed
  * would look untouched and earn a full refund, as often as the author
  * likes. Every picture is also stored under <user>/<book>/pages/, and
- * nothing deletes it there (not a redraw, not a plan edit, not deleting
- * the book), so that folder remembers what the rows forget.
+ * nothing deletes it there while the book exists (not a redraw, not a
+ * plan edit), so that folder remembers what the rows forget. Deleting the
+ * book removes the folder, after this check has run.
  */
 export async function anyPageDrawn(userId: string, bookId: string): Promise<boolean> {
   const { data, error } = await admin()

@@ -1,24 +1,39 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { BookCardActions } from "@/components/app/book-card-actions";
+import { BookCardActions, type DeleteNote } from "@/components/app/book-card-actions";
 import { PendingIdeaBanner } from "@/components/app/pending-idea-banner";
 import {
   BookOpen,
   Clock,
   Layers,
+  Lock,
   PenLine,
   Plus,
   Trophy,
   Zap,
 } from "lucide-react";
 import { getCurrentProfile } from "@/lib/auth/session";
-import { getUserBookStats, listBooksForUser } from "@/lib/books";
+import { DEFAULT_TIER } from "@/lib/billing/plans";
+import { getUserBookStats, listBooksForUser, type BookRow } from "@/lib/books";
 import { getFormat } from "@/lib/generation/prompts";
 
 export const metadata: Metadata = {
   title: "Dashboard",
   robots: { index: false, follow: false },
 };
+
+/* What deleting this book does not give back, said in the confirmation.
+   The DELETE route refunds a paid book only when nothing was made: a
+   finished book, a coloring book past "draft" (its first drawn page) or a
+   book with a cover surely was; for the others the sentence says when the
+   credits come back. Same rule on My eBooks and in the studio. */
+function deleteNoteFor(book: BookRow, freeBookSpent: boolean): DeleteNote | undefined {
+  if (!book.credit_op) return freeBookSpent ? "free-book" : undefined;
+  if ((book.credits_charged ?? 0) <= 0) return undefined;
+  const hasCover = (book.cover_candidates ?? []).length > 0 || Boolean(book.cover_url);
+  const made = book.format_slug === "coloring-book" ? book.status !== "draft" : book.status === "ready";
+  return made || hasCover ? "credits-spent" : "credits-if-made";
+}
 
 export default async function DashboardPage() {
   const profile = await getCurrentProfile();
@@ -33,6 +48,13 @@ export default async function DashboardPage() {
     profile.displayName?.split(" ")[0] ??
     profile.email?.split("@")[0] ??
     "there";
+
+  /* A free account whose one free book is used (written, or deleted) cannot
+     start another: every "new book" door leads to Pro instead. */
+  const freeBookSpent = profile.billing.plan === "free" && profile.billing.freeBookUsed;
+  /* No book yet and none ever made: a first visit, not a return. */
+  const firstVisit = stats.totalBooks === 0 && !profile.billing.freeBookUsed;
+  const upgradeHref = `/upgrade?credits=${DEFAULT_TIER.credits}`;
 
   const achievements = [
     {
@@ -67,18 +89,34 @@ export default async function DashboardPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-[2rem] font-extrabold tracking-tight sm:text-4xl">
-            Welcome back, {firstName}
+            {firstVisit ? "Welcome" : "Welcome back"}, {firstName}
           </h1>
           <p className="mt-2 text-[15px] text-muted-foreground">
-            Pick up where you left off or start something new.
+            {firstVisit
+              ? "Start your first book: it takes a few minutes."
+              : freeBookSpent
+                ? stats.totalBooks > 0
+                  ? "Pick up where you left off."
+                  : "Your free book has been used. The next ones come with Pro."
+                : "Pick up where you left off or start something new."}
           </p>
         </div>
         <Link
-          href="/create"
+          href={freeBookSpent ? upgradeHref : "/create"}
+          prefetch={freeBookSpent ? false : undefined}
           className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary shadow-[0_6px_18px_rgba(212,160,23,0.35)] transition-transform hover:-translate-y-0.5"
         >
-          <Plus className="size-4" aria-hidden="true" />
-          New ebook
+          {freeBookSpent ? (
+            <>
+              <Lock className="size-4" aria-hidden="true" />
+              Get Pro for your next book
+            </>
+          ) : (
+            <>
+              <Plus className="size-4" aria-hidden="true" />
+              New ebook
+            </>
+          )}
         </Link>
       </div>
 
@@ -112,20 +150,38 @@ export default async function DashboardPage() {
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <Link
-            href="/create"
-            className="group flex min-h-[220px] flex-col rounded-2xl border border-dashed border-foreground/15 bg-background p-4 shadow-[0_4px_20px_rgba(0,0,0,0.03)] transition-all hover:-translate-y-0.5 hover:border-primary/40"
-          >
-            <div className="flex flex-1 items-center justify-center rounded-xl bg-[#efe8dc]">
-              <Plus className="size-8 text-muted-foreground transition-transform group-hover:scale-110" aria-hidden="true" />
-            </div>
-            <p className="mt-4 font-display text-base font-bold">
-              Start new project
-            </p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Create from scratch
-            </p>
-          </Link>
+          {freeBookSpent ? (
+            <Link
+              href={upgradeHref}
+              prefetch={false}
+              className="group flex min-h-[220px] flex-col rounded-2xl border-2 border-dashed border-primary/50 bg-primary-soft/50 p-4 transition-all hover:-translate-y-0.5 hover:border-primary"
+            >
+              <div className="flex flex-1 items-center justify-center rounded-xl bg-background/70">
+                <Lock className="size-7 text-primary-strong transition-transform group-hover:scale-110" aria-hidden="true" />
+              </div>
+              <p className="mt-4 font-display text-base font-bold">
+                Your next book comes with Pro
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Your free book has been used. Get Pro · ${DEFAULT_TIER.price}/mo
+              </p>
+            </Link>
+          ) : (
+            <Link
+              href="/create"
+              className="group flex min-h-[220px] flex-col rounded-2xl border border-dashed border-foreground/15 bg-background p-4 shadow-[0_4px_20px_rgba(0,0,0,0.03)] transition-all hover:-translate-y-0.5 hover:border-primary/40"
+            >
+              <div className="flex flex-1 items-center justify-center rounded-xl bg-[#efe8dc]">
+                <Plus className="size-8 text-muted-foreground transition-transform group-hover:scale-110" aria-hidden="true" />
+              </div>
+              <p className="mt-4 font-display text-base font-bold">
+                Start new project
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Create from scratch
+              </p>
+            </Link>
+          )}
 
           {books.map((book) => {
             const format = getFormat(book.format_slug);
@@ -146,7 +202,12 @@ export default async function DashboardPage() {
               </>
             );
             return (
-              <BookCardActions key={book.id} bookId={book.id} title={cardTitle}>
+              <BookCardActions
+                key={book.id}
+                bookId={book.id}
+                title={cardTitle}
+                note={deleteNoteFor(book, freeBookSpent)}
+              >
                 {book.format_slug === "coloring-book" ? (
                   <Link href={`/coloring/${book.id}`} className={cardClass}>
                     {card}

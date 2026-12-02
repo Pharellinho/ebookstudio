@@ -162,6 +162,33 @@ export type LedgerRow = {
   created_at: string;
 };
 
+/**
+ * The credits a paid invoice put in the account: what an upgrade added, or
+ * the allowance a cycle set. Null when the ledger never applied it.
+ */
+export async function creditsBoughtByInvoice(userId: string, invoiceId: string): Promise<number | null> {
+  const { data, error } = await admin()
+    .from("credit_ledger")
+    .select("op_key, delta, balance_after")
+    .eq("user_id", userId)
+    .in("op_key", [`invoice:${invoiceId}`, `upgrade:${invoiceId}`])
+    .limit(1);
+  const row = (data?.[0] ?? null) as { op_key: string; delta: number; balance_after: number } | null;
+  if (error || !row) return null;
+  return row.op_key.startsWith("upgrade:") ? Math.max(row.delta, 0) : Math.max(row.balance_after, 0);
+}
+
+/** Credits already taken back for refunds of this charge (each partial refund is its own row). */
+export async function creditsTakenForCharge(userId: string, chargeId: string): Promise<number> {
+  const { data, error } = await admin()
+    .from("credit_ledger")
+    .select("delta")
+    .eq("user_id", userId)
+    .like("op_key", `chargeback:${chargeId}%`);
+  if (error) throw new Error(`credits_taken_for_charge: ${error.message}`);
+  return ((data ?? []) as { delta: number }[]).reduce((sum, row) => sum + Math.max(-row.delta, 0), 0);
+}
+
 /** The latest movements, for the account page. */
 export async function recentLedger(userId: string, limit = 8): Promise<LedgerRow[]> {
   const { data, error } = await admin()

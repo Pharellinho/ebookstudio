@@ -79,8 +79,9 @@ for UX only — never copy their visual identity.
 12 Nov), and Vercel production runs it: the relaunched landing, the signed-in
 studio, exports, coloring.
 
-A large **uncommitted** change set sits on `landing-live` (about 85 files): the
-credits system and ~60 audited bug fixes. Nothing of it is deployed.
+The credits system and ~60 audited bug fixes (102 files) are committed on the
+branch **`credits-wip`** (`eb60378`, pushed to GitHub on 2 Dec 2026 as a backup).
+Not merged, not deployed, not yet tested signed in. Work continues on that branch.
 
 **Credits model (uncommitted).** Plans are `free` | `pro`. Pro is one plan sold in
 six monthly tiers (`CREDIT_TIERS` in `src/lib/billing/plans.ts`: $29/300 … $99/2000).

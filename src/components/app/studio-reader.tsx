@@ -4,7 +4,7 @@ import { useEffect, useState, type MouseEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, BookImage, Palette, PenLine } from "lucide-react";
-import { BookCardActions } from "@/components/app/book-card-actions";
+import { BookCardActions, type DeleteNote } from "@/components/app/book-card-actions";
 import {
   ChapterEditor,
   flushChapterSaves,
@@ -12,6 +12,7 @@ import {
 } from "@/components/app/chapter-editor";
 import { ThemePicker } from "@/components/app/theme-picker";
 import { CoverStudio, type CoverState } from "@/components/app/cover-studio";
+import { UpgradePanel } from "@/components/app/upgrade-panel";
 import type { BookDesign, BookTheme } from "@/lib/book-design";
 import { cn } from "@/lib/cn";
 
@@ -36,6 +37,7 @@ export function StudioReader({
   cover,
   chapters,
   freePlan = false,
+  deleteNote,
 }: {
   bookId: string;
   title: string;
@@ -50,8 +52,10 @@ export function StudioReader({
   initialThemeId: string;
   cover: CoverState;
   chapters: Chapter[];
-  /** Free accounts read on screen; exports start with a plan. */
+  /** Free accounts read on screen; exports and new covers come with Pro. */
   freePlan?: boolean;
+  /** What deleting this book does not give back, said in the confirmation. */
+  deleteNote?: DeleteNote;
 }) {
   const router = useRouter();
   /* Browser Back/Forward reuses the page as it was first rendered, edits
@@ -132,7 +136,7 @@ export function StudioReader({
           >
             ← My eBooks
           </Link>
-          <BookCardActions bookId={bookId} title={bookTitle} redirectTo="/books" />
+          <BookCardActions bookId={bookId} title={bookTitle} redirectTo="/books" note={deleteNote} />
         </div>
       </div>
 
@@ -262,14 +266,16 @@ export function StudioReader({
             <p className="mt-1.5 text-xs text-muted-foreground">
               {mode === "edit"
                 ? "Click into the text to edit. Changes save on their own."
-                : "Three complete covers per run. Pick the one you want."}
+                : freePlan
+                  ? "Your book's cover. New covers come with Pro."
+                  : "Three complete covers per run. Pick the one you want."}
             </p>
           </div>
 
           {/* Kept mounted and only hidden: covers generated in this session
               must survive a trip to Edit or Preview and back. */}
           <div className="mt-6" hidden={mode !== "cover"}>
-            <CoverStudio bookId={bookId} title={bookTitle} initial={cover} />
+            <CoverStudio bookId={bookId} title={bookTitle} initial={cover} pro={!freePlan} />
           </div>
 
           {chapter && pickingTheme && mode !== "cover" ? (
@@ -317,22 +323,10 @@ export function StudioReader({
       </div>
 
       {freePlan ? (
-        <div className="rounded-2xl border-2 border-dashed border-primary/50 bg-primary-soft/50 p-6">
-          <p className="font-display text-base font-semibold text-primary-strong">
-            Reading is free. Downloads come with the Studio plan.
-          </p>
-          <p className="mt-2 text-sm text-muted-foreground">
-            With a plan, the PDF, EPUB, Word and Amazon KDP files are one click away, ready to sell.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-4 text-sm font-semibold">
-            <Link
-              href="/pricing"
-              className="text-primary underline-offset-4 hover:underline"
-            >
-              See the plans
-            </Link>
-          </div>
-        </div>
+        <UpgradePanel
+          title="Reading is free. Downloads come with Pro."
+          body="With Pro, the PDF, EPUB, Word and Amazon KDP files are one click away, ready to sell."
+        />
       ) : null}
     </div>
   );

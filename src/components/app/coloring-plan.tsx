@@ -503,7 +503,18 @@ export function ColoringPlan({
           <Link href="/books" className="text-sm font-semibold text-primary underline-offset-4 hover:underline">
             ← My eBooks
           </Link>
-          <BookCardActions bookId={bookId} title={title} redirectTo="/books" />
+          {/* Coloring books are paid in credits. A drawn page or a cover means
+              something was made, and those credits stay spent. */}
+          <BookCardActions
+            bookId={bookId}
+            title={title}
+            redirectTo="/books"
+            note={
+              pages.some((page) => page.image_path) || cover.candidates.length > 0 || cover.chosen
+                ? "credits-spent"
+                : "credits-if-made"
+            }
+          />
         </div>
       </div>
 
@@ -530,7 +541,7 @@ export function ColoringPlan({
             A first cover is drawn while the pages are; three more per run if you want to choose.
           </p>
           <div className="mt-5">
-            <CoverStudio bookId={bookId} title={title} initial={cover} />
+            <CoverStudio bookId={bookId} title={title} initial={cover} pro={canExport} />
           </div>
         </section>
       ) : null}

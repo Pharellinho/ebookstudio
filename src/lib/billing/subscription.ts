@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { isPlanId, tierFor, type CreditTier, type PlanId } from "@/lib/billing/plans";
 import { getStripe, tierOfPriceId, tierOfSubscription } from "@/lib/billing/stripe";
-import { adjustCredits, setCredits } from "@/lib/billing/credits";
+import { adjustCredits, creditsBoughtByInvoice, creditsTakenForCharge, setCredits } from "@/lib/billing/credits";
 
 /**
  * What the app knows about an account's subscription and credits. Written
@@ -393,23 +393,51 @@ export async function zeroForFailedRenewal(eventInvoice: Stripe.Invoice): Promis
  * balance alone.
  */
 export async function removeCreditsForRefund(charge: Stripe.Charge): Promise<void> {
-  if (!charge.refunded || !charge.id) return;
+  const refunded = charge.amount_refunded ?? 0;
+  if (!charge.id || refunded <= 0 || !charge.amount) return;
   const customer = typeof charge.customer === "string" ? charge.customer : charge.customer?.id;
   const userId = await profileIdForCustomer(customer);
   if (!userId) return;
-  const billing = await loadBilling(userId);
-  const tier = tierFor(billing.creditsTier);
-  if (!tier) {
-    await setCredits({ userId, balance: 0, op: `chargeback:${charge.id}`, reason: "payment_refunded" });
-    return;
+  // One row per refunded total: a second partial refund is a new event.
+  const op = `chargeback:${charge.id}:${refunded}`;
+
+  /* What this payment bought, read from the ledger row of the invoice it
+     paid (an upgrade's added credits, or a cycle's allowance), times the
+     refunded share of the payment. */
+  const invoiceId = await invoiceOfCharge(charge);
+  const bought = invoiceId ? await creditsBoughtByInvoice(userId, invoiceId) : null;
+  let target: number;
+  if (bought !== null) {
+    target = Math.round(bought * Math.min(refunded / charge.amount, 1));
+  } else {
+    // No ledger row for that invoice: fall back on the current tier's price.
+    const tier = tierFor((await loadBilling(userId)).creditsTier);
+    if (!tier) {
+      await setCredits({ userId, balance: 0, op, reason: "payment_refunded" });
+      return;
+    }
+    target = Math.round(tier.credits * Math.min(refunded / (tier.price * 100), 1));
   }
-  /* The share of a month's credits that the refunded amount paid for: a
-     full monthly charge takes the tier's credits back, a small upgrade
-     charge only what it bought. */
-  const share = Math.min(Math.max((charge.amount_refunded ?? 0) / (tier.price * 100), 0), 1);
-  const amount = Math.round(tier.credits * share);
+  const amount = target - (await creditsTakenForCharge(userId, charge.id));
   if (amount <= 0) return;
-  await adjustCredits({ userId, amount: -amount, op: `chargeback:${charge.id}`, reason: "payment_refunded" });
+  await adjustCredits({ userId, amount: -amount, op, reason: "payment_refunded" });
+}
+
+/** The invoice a charge paid, through its PaymentIntent; null if none. */
+async function invoiceOfCharge(charge: Stripe.Charge): Promise<string | null> {
+  const paymentIntent = typeof charge.payment_intent === "string" ? charge.payment_intent : charge.payment_intent?.id;
+  if (!paymentIntent) return null;
+  try {
+    const payments = await getStripe().invoicePayments.list({
+      payment: { type: "payment_intent", payment_intent: paymentIntent },
+      limit: 1,
+    });
+    const invoice = payments.data[0]?.invoice;
+    return typeof invoice === "string" ? invoice : invoice?.id ?? null;
+  } catch (error) {
+    console.error("refund: could not find the invoice of a charge", error);
+    return null;
+  }
 }
 
 /** A disputed payment (chargeback): its credits are frozen at zero. */

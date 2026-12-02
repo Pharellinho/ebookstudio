@@ -40,7 +40,9 @@ export type ResumeBook = {
   chapters: { position: number; title: string; body: string; done: boolean }[];
 };
 
-type TitleOption = { title: string; blurb: string };
+/* The line under each suggested title is its subtitle: the book keeps it,
+   on the cover, the title page and in the studio. */
+type TitleOption = { title: string; subtitle: string };
 type OutlineChapter = { title: string; summary: string };
 
 type LiveChapter = {
@@ -320,6 +322,7 @@ export function ScribeFlow({
   const [titles, setTitles] = useState<TitleOption[]>([]);
   const [selectedTitle, setSelectedTitle] = useState(resume?.title ?? "");
   const [customTitle, setCustomTitle] = useState("");
+  const [customSubtitle, setCustomSubtitle] = useState("");
   const [showCustomTitle, setShowCustomTitle] = useState(false);
 
   const [outlineChapters, setOutlineChapters] = useState<OutlineChapter[]>(
@@ -465,6 +468,10 @@ export function ScribeFlow({
 
   const activeChapter = liveChapters[activePosition] ?? liveChapters[0];
   const finalTitle = showCustomTitle ? customTitle.trim() : selectedTitle;
+  // The subtitle picked or typed with the title, sent with it to the outline.
+  const pickedSubtitle = showCustomTitle
+    ? customSubtitle.trim()
+    : (titles.find((option) => option.title === selectedTitle)?.subtitle ?? "");
 
   async function continueFromIdea() {
     const trimmed = idea.trim();
@@ -573,6 +580,7 @@ export function ScribeFlow({
           idea: idea.trim(),
           formatSlug,
           title: finalTitle,
+          subtitle: pickedSubtitle,
         }),
       });
       const json = await readReply<{
@@ -584,7 +592,7 @@ export function ScribeFlow({
       }>(res);
       if (!res.ok) throw new Error(failureCode(res, json));
       if (!json.outline) throw new Error("suggest_failed");
-      setSubtitle(json.outline.subtitle);
+      setSubtitle(json.outline.subtitle ?? "");
       setOutlineChapters(json.outline.chapters);
       setSelectedTitle(json.outline.title);
       setStep("outline");
@@ -1276,12 +1284,22 @@ export function ScribeFlow({
                 </div>
 
                 {showCustomTitle ? (
-                  <input
-                    value={customTitle}
-                    onChange={(event) => setCustomTitle(event.target.value)}
-                    placeholder="Your title"
-                    className="mb-3 w-full rounded-xl border border-border px-3 py-2 text-sm outline-none focus:border-primary"
-                  />
+                  <div className="mb-3 space-y-2">
+                    <input
+                      value={customTitle}
+                      onChange={(event) => setCustomTitle(event.target.value)}
+                      placeholder="Your title"
+                      aria-label="Your title"
+                      className="w-full rounded-xl border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                    />
+                    <input
+                      value={customSubtitle}
+                      onChange={(event) => setCustomSubtitle(event.target.value)}
+                      placeholder="Subtitle (optional)"
+                      aria-label="Subtitle (optional)"
+                      className="w-full rounded-xl border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                    />
+                  </div>
                 ) : (
                   <div className="space-y-2">
                     {titles.map((option) => (
@@ -1298,9 +1316,9 @@ export function ScribeFlow({
                         <p className="font-display text-sm font-bold">
                           {option.title}
                         </p>
-                        {option.blurb ? (
+                        {option.subtitle ? (
                           <p className="mt-1 text-xs text-muted-foreground">
-                            {option.blurb}
+                            {option.subtitle}
                           </p>
                         ) : null}
                       </button>
@@ -1346,6 +1364,9 @@ export function ScribeFlow({
                 </ChecklistRow>
                 <ChecklistRow done label="Title">
                   <span className="font-semibold">{finalTitle}</span>
+                  {subtitle ? (
+                    <span className="mt-0.5 block text-muted-foreground">{subtitle}</span>
+                  ) : null}
                 </ChecklistRow>
                 <ChecklistRow done label={`Outlined ${outlineChapters.length} chapters`}>
                   <ol className="mt-2 space-y-2">

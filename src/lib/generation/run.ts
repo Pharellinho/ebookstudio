@@ -9,7 +9,7 @@ import {
   type BookOutline,
 } from "@/lib/generation/prompts";
 import { GENERATION_MODEL, getOpenAI, sampling, logUsage } from "@/lib/generation/openai";
-import { maxChaptersForFormat } from "@/lib/outline";
+import { maxChaptersForFormat, subtitleFor } from "@/lib/outline";
 
 function extractJsonObject(raw: string): unknown {
   const trimmed = raw.trim();
@@ -60,9 +60,11 @@ export async function generateOutline(input: {
     throw new Error("Invalid outline shape");
   }
 
+  const title = String(parsed.title).trim();
   return {
-    title: String(parsed.title).trim(),
-    subtitle: String(parsed.subtitle ?? "").trim(),
+    title,
+    // Never the title, or a piece of it, a second time.
+    subtitle: subtitleFor(title, String(parsed.subtitle ?? "")),
     /* A model that ignores the requested count must not turn into a bill,
        nor into an outline the format's own ceiling would refuse. */
     chapters: parsed.chapters

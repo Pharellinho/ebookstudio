@@ -96,10 +96,18 @@ export default async function CreatePage({ searchParams }: Props) {
      it does not come back. The next ones are Pro, paid in credits. */
   if (profile && profile.billing.plan === "free" && profile.billing.freeBookUsed) {
     /* The free book may still be unfinished (a reload, a closed tab, the
-       sidebar link mid-book): the way back to it comes before the wall. */
-    const unfinished = (await listBooksForUser(profile.id, 20).catch(() => [])).find(
+       sidebar link mid-book): the way back to it comes before the wall.
+       Null when the list could not be read: then nothing is said about
+       whether the free book is still there. */
+    const books = await listBooksForUser(profile.id).catch(() => null);
+    const unfinished = books?.find(
       (book) => book.status !== "ready" && book.format_slug !== "coloring-book",
     );
+    /* The free book is the one no credits paid for. Deleted, it is gone
+       for good, and "yours to read" would no longer be true. */
+    const freeBookKept = books
+      ? books.some((book) => !book.credit_op && book.format_slug !== "coloring-book")
+      : null;
     return (
       <div className="mx-auto max-w-3xl space-y-4">
         {unfinished ? (
@@ -128,7 +136,11 @@ export default async function CreatePage({ searchParams }: Props) {
           body={
             unfinished
               ? "Your free book is the one above: finish it and read it in full. Pro opens the next books, paid in credits, with every export."
-              : "Your free book has been used: it is yours to read in full. Pro opens the next books, paid in credits, with every export."
+              : freeBookKept
+                ? "Your free book has been used: it is yours to read in full. Pro opens the next books, paid in credits, with every export."
+                : freeBookKept === false
+                  ? "You have used your free book and deleted it. Pro opens the next books, paid in credits, with every export."
+                  : "Your free book has been used. Pro opens the next books, paid in credits, with every export."
           }
         />
       </div>

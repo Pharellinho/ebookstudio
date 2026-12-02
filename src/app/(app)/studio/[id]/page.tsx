@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { auth } from "@clerk/nextjs/server";
 import { StudioReader } from "@/components/app/studio-reader";
+import type { DeleteNote } from "@/components/app/book-card-actions";
 import { getCurrentProfile } from "@/lib/auth/session";
-import { getBookForUser, listChapters } from "@/lib/books";
+import { getBookForUser, listChapters, type BookRow } from "@/lib/books";
 import { resolveTheme } from "@/lib/book-design";
 import { coverDrawsInProgress, signCoverArt } from "@/lib/covers";
 
@@ -13,6 +14,19 @@ export const metadata: Metadata = {
 };
 
 type Props = PageProps<"/studio/[id]">;
+
+/* What deleting this book does not give back, said in the confirmation.
+   The DELETE route refunds a paid book only when nothing was made: a
+   finished book, a coloring book past "draft" (its first drawn page) or a
+   book with a cover surely was; for the others the sentence says when the
+   credits come back. Same rule on the dashboard and on My eBooks. */
+function deleteNoteFor(book: BookRow, freeBookSpent: boolean): DeleteNote | undefined {
+  if (!book.credit_op) return freeBookSpent ? "free-book" : undefined;
+  if ((book.credits_charged ?? 0) <= 0) return undefined;
+  const hasCover = (book.cover_candidates ?? []).length > 0 || Boolean(book.cover_url);
+  const made = book.format_slug === "coloring-book" ? book.status !== "draft" : book.status === "ready";
+  return made || hasCover ? "credits-spent" : "credits-if-made";
+}
 
 export default async function StudioPage({ params }: Props) {
   const { userId } = await auth();
@@ -30,6 +44,7 @@ export default async function StudioPage({ params }: Props) {
     coverDrawsInProgress(book.id, book.cover_runs ?? 0),
   ]);
   const { design, themes, theme } = resolveTheme(book.format_slug, book.theme, book.id);
+  const freePlan = (profile?.billing.plan ?? "free") === "free";
   const coverCandidates = await Promise.all(
     (book.cover_candidates ?? []).map(async (candidate) => ({
       ...candidate,
@@ -69,7 +84,8 @@ export default async function StudioPage({ params }: Props) {
         // The version the editor's saves build on; see the chapter PATCH route.
         updatedAt: chapter.updated_at,
       }))}
-      freePlan={(profile?.billing.plan ?? "free") === "free"}
+      freePlan={freePlan}
+      deleteNote={deleteNoteFor(book, freePlan && profile?.billing.freeBookUsed === true)}
     />
   );
 }

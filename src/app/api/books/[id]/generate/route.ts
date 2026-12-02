@@ -308,7 +308,7 @@ export async function POST(request: Request, { params }: Params) {
           if (
             !(await updateRunningBook(book.id, runId, {
               title: outline.title,
-              subtitle: outline.subtitle,
+              subtitle: outline.subtitle || null,
             }))
           ) {
             endRun("stopped");
@@ -316,7 +316,7 @@ export async function POST(request: Request, { params }: Params) {
           send("status", { status: "writing" });
           send("outline", {
             title: outline.title,
-            subtitle: outline.subtitle,
+            subtitle: outline.subtitle || null,
             chapters: outline.chapters,
           });
         } else {
@@ -339,7 +339,7 @@ export async function POST(request: Request, { params }: Params) {
 
           const saved = {
             title: outline.title,
-            subtitle: outline.subtitle,
+            subtitle: outline.subtitle || null,
             outline,
           };
           /* The outline is kept even when the run was stopped meanwhile: it
@@ -353,7 +353,7 @@ export async function POST(request: Request, { params }: Params) {
 
           send("outline", {
             title: outline.title,
-            subtitle: outline.subtitle,
+            subtitle: outline.subtitle || null,
             chapters: outline.chapters,
           });
         }

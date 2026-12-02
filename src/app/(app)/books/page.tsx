@@ -1,15 +1,30 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { BookCardActions } from "@/components/app/book-card-actions";
-import { Plus } from "lucide-react";
+import { BookCardActions, type DeleteNote } from "@/components/app/book-card-actions";
+import { UpgradePanel } from "@/components/app/upgrade-panel";
+import { Lock, Plus } from "lucide-react";
 import { getCurrentProfile } from "@/lib/auth/session";
-import { listBooksForUser } from "@/lib/books";
+import { DEFAULT_TIER } from "@/lib/billing/plans";
+import { listBooksForUser, type BookRow } from "@/lib/books";
 import { getFormat } from "@/lib/generation/prompts";
 
 export const metadata: Metadata = {
   title: "My eBooks",
   robots: { index: false, follow: false },
 };
+
+/* What deleting this book does not give back, said in the confirmation.
+   The DELETE route refunds a paid book only when nothing was made: a
+   finished book, a coloring book past "draft" (its first drawn page) or a
+   book with a cover surely was; for the others the sentence says when the
+   credits come back. Same rule on the dashboard and in the studio. */
+function deleteNoteFor(book: BookRow, freeBookSpent: boolean): DeleteNote | undefined {
+  if (!book.credit_op) return freeBookSpent ? "free-book" : undefined;
+  if ((book.credits_charged ?? 0) <= 0) return undefined;
+  const hasCover = (book.cover_candidates ?? []).length > 0 || Boolean(book.cover_url);
+  const made = book.format_slug === "coloring-book" ? book.status !== "draft" : book.status === "ready";
+  return made || hasCover ? "credits-spent" : "credits-if-made";
+}
 
 const statusLabel: Record<string, string> = {
   draft: "Draft",
@@ -24,6 +39,9 @@ export default async function BooksPage() {
   if (!profile) return null;
 
   const books = await listBooksForUser(profile.id);
+  /* A free account whose one free book is used (written, or deleted) cannot
+     start another: the "new book" doors lead to Pro instead. */
+  const freeBookSpent = profile.billing.plan === "free" && profile.billing.freeBookUsed;
 
   return (
     <div className="mx-auto max-w-6xl space-y-8">
@@ -36,16 +54,32 @@ export default async function BooksPage() {
             All drafts and finished books in one place.
           </p>
         </div>
-        <Link
-          href="/create"
-          className="inline-flex items-center gap-2 rounded-full border-2 border-foreground bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary shadow-sm"
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          New ebook
-        </Link>
+        {freeBookSpent ? (
+          <Link
+            href={`/upgrade?credits=${DEFAULT_TIER.credits}`}
+            prefetch={false}
+            className="inline-flex items-center gap-2 rounded-full border-2 border-foreground bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary shadow-sm"
+          >
+            <Lock className="size-4" aria-hidden="true" />
+            Get Pro for your next book
+          </Link>
+        ) : (
+          <Link
+            href="/create"
+            className="inline-flex items-center gap-2 rounded-full border-2 border-foreground bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary shadow-sm"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            New ebook
+          </Link>
+        )}
       </div>
 
-      {books.length === 0 ? (
+      {books.length === 0 && freeBookSpent ? (
+        <UpgradePanel
+          title="Your next book"
+          body="You have used your free book. Pro opens the next books, paid in credits, with every export."
+        />
+      ) : books.length === 0 ? (
         <Link
           href="/create"
           className="flex min-h-48 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-foreground/30 bg-background p-10 text-center"
@@ -93,7 +127,12 @@ export default async function BooksPage() {
             );
 
             return (
-              <BookCardActions key={book.id} bookId={book.id} title={cardTitle}>
+              <BookCardActions
+                key={book.id}
+                bookId={book.id}
+                title={cardTitle}
+                note={deleteNoteFor(book, freeBookSpent)}
+              >
                 {book.format_slug === "coloring-book" ? (
                   /* A coloring book lives in its own studio from the first
                      draft: its plan is the work, long before it is "ready". */

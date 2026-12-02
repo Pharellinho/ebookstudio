@@ -13,6 +13,23 @@ function friendlyError(status: number | null): string {
   return "Could not delete this book. Try again in a moment.";
 }
 
+/**
+ * What deleting a book does not give back, said in the confirmation. The
+ * caller reads it from the book row; the DELETE route decides for real.
+ * - "free-book": the free account's one free book. It never comes back.
+ * - "credits-spent": a paid book with something surely made (finished,
+ *   drawn, a cover): its credits stay spent.
+ * - "credits-if-made": a paid book the page cannot be sure about: the
+ *   server refunds it only if nothing was written or drawn.
+ */
+export type DeleteNote = "free-book" | "credits-spent" | "credits-if-made";
+
+const DELETE_NOTE: Record<DeleteNote, string> = {
+  "free-book": "This is your free book. Deleting it does not give you another one.",
+  "credits-spent": "Credits already used are not refunded.",
+  "credits-if-made": "Its credits come back only if nothing was written or drawn yet.",
+};
+
 type Props = {
   bookId: string;
   title: string;
@@ -21,6 +38,8 @@ type Props = {
   children?: ReactNode;
   /** Standalone mode (studio): where to go once the book is gone. */
   redirectTo?: string;
+  /** Said under the question when deleting costs more than the book. */
+  note?: DeleteNote;
   className?: string;
 };
 
@@ -34,6 +53,7 @@ export function BookCardActions({
   title,
   children,
   redirectTo,
+  note,
   className,
 }: Props) {
   const router = useRouter();
@@ -76,7 +96,12 @@ export function BookCardActions({
       <div className={cn("flex flex-wrap items-center gap-3 text-sm", className)}>
         {confirming ? (
           <>
-            <span className="font-medium">Delete this book? This can&apos;t be undone.</span>
+            <span className="font-medium">
+              Delete this book? This can&apos;t be undone.
+              {note ? (
+                <span className="block text-xs font-normal text-muted-foreground">{DELETE_NOTE[note]}</span>
+              ) : null}
+            </span>
             <button
               type="button"
               disabled={busy}
@@ -154,6 +179,9 @@ export function BookCardActions({
           <p className="text-sm font-semibold">
             Delete this book? This can&apos;t be undone.
           </p>
+          {note ? (
+            <p className="text-xs text-muted-foreground">{DELETE_NOTE[note]}</p>
+          ) : null}
           <div className="flex items-center gap-2">
             <button
               type="button"

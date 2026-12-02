@@ -2,6 +2,7 @@ import "server-only";
 import { formats } from "@/lib/content";
 import { getFormat, type BookOutline } from "@/lib/generation/prompts";
 import { GENERATION_MODEL, getOpenAI, sampling, logUsage } from "@/lib/generation/openai";
+import { subtitleFor } from "@/lib/outline";
 
 const EBOOK_FORMATS = formats.filter((f) => f.slug !== "coloring-book");
 
@@ -64,10 +65,13 @@ ${catalog}`,
   };
 }
 
+/* Each option is a title and the subtitle printed under it, on the cover,
+   the title page and in the studio: the line shown under a title on the
+   create page is the book's subtitle, not a pitch. */
 export async function suggestTitles(input: {
   idea: string;
   formatSlug: string;
-}): Promise<{ titles: { title: string; blurb: string }[] }> {
+}): Promise<{ titles: { title: string; subtitle: string }[] }> {
   const format = getFormat(input.formatSlug);
   if (!format) throw new Error("Unknown format");
 
@@ -79,10 +83,12 @@ export async function suggestTitles(input: {
     messages: [
       {
         role: "system",
-        content: `You invent publishable ebook titles for a "${format.name}".
+        content: `You invent publishable ebook titles for a "${format.name}", each with the subtitle printed under it on the cover.
 Return ONLY JSON:
-{"titles":[{"title":"...","blurb":"one short line"}]}
-Exactly 3 options. Titles punchy, benefit-led, under 70 characters.`,
+{"titles":[{"title":"...","subtitle":"..."}]}
+Exactly 3 options.
+- title: punchy, benefit-led, at most 6 words, no colon. What would follow a colon goes in the subtitle.
+- subtitle: at most 8 words, no full stop at the end. It says what the title does not: who the book is for, the promise or the how. It never repeats the title or any part of it.`,
       },
       {
         role: "user",
@@ -95,37 +101,45 @@ Exactly 3 options. Titles punchy, benefit-led, under 70 characters.`,
   const raw = completion.choices[0]?.message?.content;
   if (!raw) throw new Error("Empty titles");
   const parsed = extractJsonObject(raw) as {
-    titles?: { title?: string; blurb?: string }[];
+    titles?: { title?: string; subtitle?: string }[];
   };
   const titles = (parsed.titles ?? [])
     .slice(0, 3)
-    .map((item) => ({
-      title: String(item.title ?? "").trim(),
-      blurb: String(item.blurb ?? "").trim(),
-    }))
+    .map((item) => {
+      const title = String(item.title ?? "").trim();
+      return { title, subtitle: subtitleFor(title, String(item.subtitle ?? "")) };
+    })
     .filter((item) => item.title);
 
   if (titles.length < 3) throw new Error("Need 3 titles");
   return { titles };
 }
 
+/* The outline of a book whose title and subtitle the author has already
+   picked. Both are kept exactly as picked: the outline model is told to
+   shorten a long title and move the rest into a subtitle, and keeping its
+   subtitle next to the author's own title printed the part of the title
+   after its colon a second time. */
 export async function planOutline(input: {
   idea: string;
   formatSlug: string;
   title: string;
+  subtitle: string;
 }): Promise<BookOutline> {
   const format = getFormat(input.formatSlug);
   if (!format) throw new Error("Unknown format");
 
+  const subtitle = subtitleFor(input.title, input.subtitle);
   const { generateOutline } = await import("@/lib/generation/run");
   const outline = await generateOutline({
-    idea: `${input.idea}\nChosen title: ${input.title}`,
+    idea: `${input.idea}\nChosen title: ${input.title}${subtitle ? `\nChosen subtitle: ${subtitle}` : ""}`,
     formatSlug: input.formatSlug,
   });
 
   return {
     ...outline,
     title: input.title,
+    subtitle,
   };
 }
 

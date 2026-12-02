@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { UserProfile } from "@clerk/nextjs";
-import { ArrowRight, CheckCircle2 } from "lucide-react";
+import { AlertCircle, ArrowRight, CalendarClock, CheckCircle2, Minus, Plus } from "lucide-react";
 import { ManageBillingButton } from "@/components/app/manage-billing-button";
 import { TierChanger } from "@/components/app/tier-changer";
 import { getCurrentProfile } from "@/lib/auth/session";
@@ -42,16 +42,16 @@ function formatDate(iso: string | null): string | null {
 }
 
 /** One sentence on where the subscription stands, for the account page. */
-function statusLine(billing: Billing): { text: string; warn: boolean } | null {
+function statusLine(billing: Billing): { text: string; warn: boolean; danger?: boolean } | null {
   const date = formatDate(billing.currentPeriodEnd);
   if (billing.plan === "free") return null;
   if (billing.subscriptionStatus === "past_due") {
-    return { text: "The last payment failed. Update your card to keep your plan.", warn: true };
+    return { text: "The last payment failed. Update your card in Manage billing to keep your plan.", warn: true, danger: true };
   }
   if (billing.cancelAtPeriodEnd) {
     return {
       text: date
-        ? `Cancelled. Pro and your remaining credits stay until ${date}.`
+        ? `Cancelled. Pro and your remaining credits stay until ${date}. To keep Pro, resume it in Manage billing.`
         : "Cancelled at the end of the period.",
       warn: true,
     };
@@ -96,6 +96,10 @@ export default async function AccountPage({ searchParams }: Props) {
   const status = statusLine(billing);
   const currentTier = tierFor(billing.creditsTier);
   const ledger = paid ? await recentLedger(profile.id) : [];
+  const periodEnd = formatDate(billing.currentPeriodEnd);
+  const meter = currentTier
+    ? Math.min(100, Math.max(0, Math.round((billing.creditsBalance / currentTier.credits) * 100)))
+    : 0;
   const preselect = Number(Array.isArray(wantedTier) ? wantedTier[0] : wantedTier) || null;
 
   return (
@@ -104,51 +108,40 @@ export default async function AccountPage({ searchParams }: Props) {
 
       <section
         aria-labelledby="plan-heading"
-        className="mb-6 rounded-2xl border border-border/80 bg-background p-6 shadow-[0_8px_30px_rgba(0,0,0,0.05)]"
+        className="mb-6 overflow-hidden rounded-2xl border border-border/80 bg-background shadow-[0_8px_30px_rgba(0,0,0,0.05)]"
       >
         {justPaid ? (
-          <p className="mb-4 flex items-center gap-2 rounded-xl bg-primary-soft px-4 py-3 text-sm font-semibold text-foreground">
-            <CheckCircle2 className="size-4 text-primary-strong" aria-hidden="true" />
+          <p className="flex items-center gap-2 border-b border-border/70 bg-primary-soft px-6 py-3 text-sm font-semibold text-foreground">
+            <CheckCircle2 className="size-4 shrink-0 text-primary-strong" aria-hidden="true" />
             Thank you. Pro is on: your credits are ready and every export is open.
           </p>
         ) : null}
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p id="plan-heading" className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+
+        <div className="flex flex-wrap items-start justify-between gap-4 p-6">
+          <div className="min-w-0">
+            <p id="plan-heading" className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
               Your plan
             </p>
-            <p className="mt-1 font-display text-2xl font-extrabold tracking-tight">
-              {PLAN_NAMES[billing.plan]}
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-2">
+              <span className="font-display text-3xl font-extrabold tracking-tight">{PLAN_NAMES[billing.plan]}</span>
               {currentTier ? (
-                <span className="ml-2 text-base font-semibold text-muted-foreground">
-                  · {currentTier.credits.toLocaleString("en-US")} credits/mo · ${currentTier.price}/mo
+                <span className="rounded-full bg-surface-warm px-3 py-1 text-xs font-bold text-foreground ring-1 ring-border">
+                  {currentTier.credits.toLocaleString("en-US")} credits a month · ${currentTier.price}/mo
                 </span>
               ) : null}
-            </p>
-            {paid ? (
-              <p className="mt-2 text-sm">
-                <span className="font-display text-xl font-extrabold tabular-nums">
-                  {billing.creditsBalance.toLocaleString("en-US")}
-                </span>{" "}
-                <span className="text-muted-foreground">credits left this cycle</span>
-              </p>
-            ) : null}
-            {status ? (
-              <p className={status.warn ? "mt-1 text-sm font-semibold text-destructive" : "mt-1 text-sm text-muted-foreground"}>
-                {status.text}
-              </p>
-            ) : (
-              <p className="mt-1 text-sm text-muted-foreground">
+            </div>
+            {!paid ? (
+              <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
                 {billing.freeBookUsed
                   ? "Your free book is written. Pro opens the exports, the coloring studio and more books."
                   : "Your first book is free, read in full on screen. Pro opens the exports, the coloring studio and more books."}
               </p>
-            )}
+            ) : null}
           </div>
           {paid ? (
             <ManageBillingButton />
           ) : (
-            <div className="flex flex-col items-end gap-1">
+            <div className="flex flex-col items-start gap-1 sm:items-end">
               <Link
                 href={`/upgrade?credits=${DEFAULT_TIER.credits}`}
                 prefetch={false}
@@ -163,26 +156,88 @@ export default async function AccountPage({ searchParams }: Props) {
             </div>
           )}
         </div>
-        {paid && currentTier && !billing.cancelAtPeriodEnd ? (
-          <TierChanger current={currentTier.credits} preselect={preselect} periodEnd={billing.currentPeriodEnd} />
-        ) : null}
+
         {paid ? (
-          <p className="mt-4 text-xs text-muted-foreground">
-            Invoices, card and cancellation live in Manage billing, run by Stripe.
-            {renewing ? " To delete your account, cancel Pro there first." : null}
-          </p>
+          <div className="border-t border-border/70 bg-surface-warm px-6 py-5">
+            <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
+              <p className="flex items-baseline gap-2">
+                <span className="font-display text-4xl font-extrabold tabular-nums tracking-tight">
+                  {billing.creditsBalance.toLocaleString("en-US")}
+                </span>
+                <span className="text-sm text-muted-foreground">
+                  {currentTier
+                    ? `of ${currentTier.credits.toLocaleString("en-US")} credits left this cycle`
+                    : "credits left this cycle"}
+                </span>
+              </p>
+              {periodEnd ? (
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <CalendarClock className="size-3.5" aria-hidden="true" />
+                  {billing.cancelAtPeriodEnd
+                    ? `Plan ends ${periodEnd}`
+                    : currentTier
+                      ? `Resets to ${currentTier.credits.toLocaleString("en-US")} on ${periodEnd}`
+                      : `Renews on ${periodEnd}`}
+                </p>
+              ) : null}
+            </div>
+            {currentTier ? (
+              <div
+                className="mt-3 h-2 overflow-hidden rounded-full bg-primary-soft"
+                role="progressbar"
+                aria-label="Credits left this cycle"
+                aria-valuemin={0}
+                aria-valuemax={currentTier.credits}
+                aria-valuenow={billing.creditsBalance}
+              >
+                <div className="h-full rounded-full bg-primary" style={{ width: `${meter}%` }} />
+              </div>
+            ) : null}
+            {status?.warn ? (
+              <p
+                className={
+                  status.danger
+                    ? "mt-4 flex items-start gap-2 rounded-xl border border-destructive/30 bg-background px-3 py-2.5 text-sm font-semibold text-destructive"
+                    : "mt-4 flex items-start gap-2 rounded-xl border border-primary/40 bg-background px-3 py-2.5 text-sm font-semibold text-foreground"
+                }
+              >
+                <AlertCircle
+                  className={status.danger ? "mt-0.5 size-4 shrink-0" : "mt-0.5 size-4 shrink-0 text-primary-strong"}
+                  aria-hidden="true"
+                />
+                {status.text}
+              </p>
+            ) : null}
+          </div>
         ) : null}
+
+        {paid && currentTier && !billing.cancelAtPeriodEnd ? (
+          <div className="px-6 pb-1">
+            <TierChanger current={currentTier.credits} preselect={preselect} periodEnd={billing.currentPeriodEnd} />
+          </div>
+        ) : null}
+
         {ledger.length > 0 ? (
-          <div className="mt-5 border-t border-border/70 pt-4">
-            <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Recent credit activity</p>
-            <ul className="mt-2 divide-y divide-border/60 text-sm">
+          <div className="px-6 pt-5">
+            <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Recent credit activity</p>
+            <ul className="mt-2 divide-y divide-border/60">
               {ledger.map((row) => (
-                <li key={`${row.created_at}-${row.reason}`} className="flex items-center justify-between gap-3 py-2">
-                  <span className="text-muted-foreground">
-                    {LEDGER_LABEL[row.reason] ?? row.reason}
-                    <span className="ml-2 text-xs">{formatDate(row.created_at)}</span>
+                <li key={`${row.created_at}-${row.reason}`} className="flex items-center gap-3 py-2.5">
+                  <span
+                    className={
+                      row.delta > 0
+                        ? "grid size-7 shrink-0 place-items-center rounded-full bg-primary-soft text-primary-strong"
+                        : "grid size-7 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"
+                    }
+                    aria-hidden="true"
+                  >
+                    {row.delta > 0 ? <Plus className="size-3.5" /> : <Minus className="size-3.5" />}
                   </span>
-                  <span className="tabular-nums font-semibold">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold">{LEDGER_LABEL[row.reason] ?? row.reason}</span>
+                    <span className="block text-xs text-muted-foreground">{formatDate(row.created_at)}</span>
+                  </span>
+                  <span className="font-display text-sm font-extrabold tabular-nums">
                     {row.delta > 0 ? "+" : ""}
                     {row.delta.toLocaleString("en-US")}
                   </span>
@@ -190,6 +245,13 @@ export default async function AccountPage({ searchParams }: Props) {
               ))}
             </ul>
           </div>
+        ) : null}
+
+        {paid ? (
+          <p className="px-6 pb-6 pt-4 text-xs text-muted-foreground">
+            Invoices, card and cancellation live in Manage billing, run by Stripe.
+            {renewing ? " To delete your account, cancel Pro there first." : null}
+          </p>
         ) : null}
       </section>
 

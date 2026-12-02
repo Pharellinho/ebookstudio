@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { Check, Loader2, Sparkles, TriangleAlert } from "lucide-react";
 import { COVER_AUTHOR_MAX, COVER_RUN_CAP, COVERS_PER_RUN, coverTitleStale } from "@/lib/cover-rules";
 import { cn } from "@/lib/cn";
-import { COVER_RUN_CREDITS } from "@/lib/billing/plans";
+import { COVER_RUN_CREDITS, DEFAULT_TIER } from "@/lib/billing/plans";
+import { UpgradePanel } from "@/components/app/upgrade-panel";
 
 export type CoverCandidateView = {
   path: string;
@@ -94,17 +96,21 @@ function variantLabel(variant: string, welcome = false): string {
 /**
  * The Cover tab: one click draws three complete covers — title, subtitle and
  * author name included — and the author picks one. Only the run costs
- * anything; choosing is free.
+ * anything; choosing is free. On the free plan there is no run to buy: the
+ * covers the book already has can still be chosen, and Pro is offered instead.
  */
 export function CoverStudio({
   bookId,
   title,
   initial,
+  pro,
 }: {
   bookId: string;
   /** The book's current title, to spot covers drawn under an older one. */
   title: string;
   initial: CoverState;
+  /** The account is on Pro: cover runs are paid in credits. False on free. */
+  pro: boolean;
 }) {
   const [state, setState] = useState<CoverState>(initial);
   const [generating, setGenerating] = useState(false);
@@ -176,7 +182,7 @@ export function CoverStudio({
   const stale = chosen ? coverTitleStale(chosen, title) : false;
 
   async function generate() {
-    if (!canGenerate || remaining === 0) return;
+    if (!pro || !canGenerate || remaining === 0) return;
     if (!state.author.trim()) {
       setError("Add the author name first: it is drawn on the cover.");
       return;
@@ -276,15 +282,26 @@ export function CoverStudio({
                     This cover shows the old one: “{chosen.title}”.
                   </span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void generate()}
-                  disabled={!canGenerate || remaining === 0}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <Sparkles className="size-3.5" aria-hidden="true" />
-                  Regenerate
-                </button>
+                {pro ? (
+                  <button
+                    type="button"
+                    onClick={() => void generate()}
+                    disabled={!canGenerate || remaining === 0}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Sparkles className="size-3.5" aria-hidden="true" />
+                    Regenerate
+                  </button>
+                ) : (
+                  <Link
+                    href={`/upgrade?credits=${DEFAULT_TIER.credits}`}
+                    prefetch={false}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-extrabold text-on-primary hover:bg-primary-strong"
+                  >
+                    <Sparkles className="size-3.5" aria-hidden="true" />
+                    Redraw with Pro
+                  </Link>
+                )}
               </div>
             ) : null}
           </figure>
@@ -303,7 +320,9 @@ export function CoverStudio({
           <div className="mx-auto flex aspect-[2/3] max-w-[24rem] flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-surface p-6 text-center">
             <p className="font-display text-base font-semibold">No cover yet</p>
             <p className="mt-2 text-sm text-muted-foreground">
-              Add the author name, then generate three covers and pick one.
+              {pro
+                ? "Add the author name, then generate three covers and pick one."
+                : "New covers come with Pro."}
             </p>
           </div>
         )}
@@ -358,32 +377,45 @@ export function CoverStudio({
             className="mt-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary"
           />
         </div>
-        <div className="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => void generate()}
-            disabled={!canGenerate || remaining === 0}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {busy ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Sparkles className="size-3.5" aria-hidden="true" />
-            )}
-            Generate {COVERS_PER_RUN} covers · {COVER_RUN_CREDITS} credits
-          </button>
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {remaining} of {COVER_RUN_CAP} runs left · Pro
-          </span>
-        </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          {welcome
-            ? "Your first cover was drawn for free while Scribe wrote the book. "
-            : ""}
-          Each run draws {COVERS_PER_RUN} complete covers in three directions suited to
-          your subject, with the title, subtitle and author name in the picture. Check the
-          spelling before you choose: what you see is the final file.
-        </p>
+        {pro ? (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => void generate()}
+                disabled={!canGenerate || remaining === 0}
+                className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {busy ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="size-3.5" aria-hidden="true" />
+                )}
+                Generate {COVERS_PER_RUN} covers · {COVER_RUN_CREDITS} credits
+              </button>
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {remaining} of {COVER_RUN_CAP} runs left · Pro
+              </span>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {welcome
+                ? "Your first cover was drawn for free while Scribe wrote the book. "
+                : ""}
+              Each run draws {COVERS_PER_RUN} complete covers in three directions suited to
+              your subject, with the title, subtitle and author name in the picture. Check the
+              spelling before you choose: what you see is the final file.
+            </p>
+          </>
+        ) : (
+          /* Free plan: no run to buy, so no price and no counter, only what
+             Pro adds. The covers already here stay free to choose. */
+          <UpgradePanel
+            title="New covers"
+            body={`${
+              welcome ? "Your first cover was drawn for free with the book, and it stays yours. " : ""
+            }With Pro, each run draws ${COVERS_PER_RUN} complete covers suited to your subject, with the title, subtitle and author name in the picture.`}
+          />
+        )}
         {error ? (
           <p role="alert" className="text-xs text-destructive">
             {error}
