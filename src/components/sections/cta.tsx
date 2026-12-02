@@ -32,8 +32,9 @@ export function Cta() {
           delay={70}
           className="mt-6 text-lg leading-relaxed text-muted-foreground"
         >
-          ${pricing.monthlyPrice} a month, {pricing.monthlyCredits} credits,
-          commercial rights on everything you make. Cancel anytime.
+          Your first book is free. Pro from ${pricing.monthlyPrice} a month for{" "}
+          {pricing.monthlyCredits} credits, commercial rights on everything you
+          make. Cancel anytime.
         </Reveal>
 
         <Reveal

@@ -3,9 +3,9 @@ import { Formats } from "@/components/sections/formats";
 import { Cta } from "@/components/sections/cta";
 
 export const metadata: Metadata = {
-  title: "Ebook types — six AI ebook formats",
+  title: "Ebook types — seven AI ebook formats",
   description:
-    "Lead magnets, research reports, how-to guides, interactive workbooks, course companions and fiction novels. See length, chapter count and credit cost for each AI ebook format.",
+    "Lead magnets, research reports, how-to guides, interactive workbooks, course companions, fiction novels and coloring books. See length, chapter count and credit cost for each AI ebook format.",
   alternates: { canonical: "/ebook-types" },
 };
 
@@ -18,7 +18,7 @@ export default function EbookTypesPage() {
             Ebook types
           </p>
           <h1 className="mt-3 font-display text-4xl font-bold sm:text-5xl">
-            Six AI ebook formats, one studio
+            Seven AI ebook formats, one studio
           </h1>
           <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
             The format changes more than the page count. It changes the outline

@@ -53,7 +53,7 @@ export default function TermsPage() {
           number: "5.",
           heading: "Payments, plans and refunds",
           body: [
-            "There is no free plan. Creating, exporting and selling books requires a paid subscription (or other paid package we may offer). Plans start from the prices shown on our Pricing page.",
+            "A free account includes one ebook, written in full and readable in the studio, with no card required. It does not include exporting files. Exporting, further books, the coloring studio and other paid features require a paid subscription (or other paid package we may offer). Plans start from the prices shown on our Pricing page.",
             "Subscriptions renew automatically each billing cycle until cancelled. One-time credit or add-on purchases, if offered, are billed when purchased.",
             "Because generation and hosting costs are incurred when you use the Service, we do not offer partial or full refunds on subscriptions or credit purchases, except where required by applicable law.",
             "We may change plan prices and terms. Changes will be posted on the site. Price changes for an active subscription typically apply from the next renewal, unless otherwise stated or required by law.",

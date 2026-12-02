@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { COLORING_BOOK_CREDITS } from "@/lib/billing/plans";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Loader2, Palette } from "lucide-react";
 import {
@@ -26,7 +27,11 @@ const EXAMPLES = [
 ];
 
 const ERROR_TEXT: Record<string, string> = {
-  upgrade_required: "The coloring studio comes with a plan. Upgrade to plan and draw a coloring book.",
+  upgrade_required: "The coloring studio comes with Pro. Upgrade to plan and draw a coloring book.",
+  insufficient_credits: "You don't have enough credits for a coloring book. Move up a tier, or wait for your renewal.",
+  create_failed: "Your plan is ready but the book could not be saved. Press the button again: the plan is kept and nothing is charged twice.",
+  creating: "Your coloring book is still being set up. Wait a few seconds and press the button again.",
+  retry_same: "Something went wrong on our side. Press the button again: you will not be charged twice.",
   openai_not_configured: "The planning model isn't connected on this server yet. This is on our side.",
   rate_limited: "You've planned a lot of books this hour. Give it a little while.",
   plan_failed: "The plan could not be made. Try again, or change the theme a little.",
@@ -41,13 +46,31 @@ function friendly(code: string): string {
 
 type Scene = { scene: string; detail: string };
 
+/* A fresh id for one book creation. */
+function newRequestId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 /**
  * The brief of a coloring book: theme, age, pages, line style, title and
  * author. One click plans the pages with a single text call, saves the book
  * with its plan, and opens the plan to edit.
  */
-export function ColoringBrief({ defaultAuthor = "" }: { defaultAuthor?: string }) {
+export function ColoringBrief({
+  defaultAuthor = "",
+  balance = 0,
+}: {
+  defaultAuthor?: string;
+  /** Credits left this cycle; the studio is Pro only. */
+  balance?: number;
+}) {
   const router = useRouter();
+  /* Same idea as ScribeFlow: one id per book, so a double click or a retry
+     creates (and charges) one book. */
+  const creationId = useRef<string>(newRequestId());
+  const short = balance < COLORING_BOOK_CREDITS;
   const [theme, setTheme] = useState("");
   const [ageBand, setAgeBand] = useState<AgeBand>("6-9");
   const [lineStyle, setLineStyle] = useState<LineStyle>("simple");
@@ -67,6 +90,13 @@ export function ColoringBrief({ defaultAuthor = "" }: { defaultAuthor?: string }
     pageCount,
   };
 
+  /* A plan already paid for, kept for a retry when only the save failed:
+     trying again must not buy the same plan twice. */
+  const madePlan = useRef<{
+    key: string;
+    plan: { title: string; subtitle: string; scenes: Scene[] };
+  } | null>(null);
+
   async function plan() {
     if (busy) return;
     if (settings.theme.length < 3) {
@@ -77,17 +107,22 @@ export function ColoringBrief({ defaultAuthor = "" }: { defaultAuthor?: string }
     setError(null);
     setStatus("Planning the pages…");
     try {
-      const planRes = await fetch("/api/coloring/plan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ settings, title: title.trim() || undefined }),
-      });
-      const planJson = (await planRes.json().catch(() => null)) as {
-        plan?: { title: string; subtitle: string; scenes: Scene[] };
-        error?: string;
-      } | null;
-      if (!planRes.ok || !planJson?.plan) throw new Error(planJson?.error ?? "plan_failed");
-      const { plan: made } = planJson;
+      const planKey = JSON.stringify({ settings, title: title.trim() });
+      let made = madePlan.current?.key === planKey ? madePlan.current.plan : null;
+      if (!made) {
+        const planRes = await fetch("/api/coloring/plan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ settings, title: title.trim() || undefined }),
+        });
+        const planJson = (await planRes.json().catch(() => null)) as {
+          plan?: { title: string; subtitle: string; scenes: Scene[] };
+          error?: string;
+        } | null;
+        if (!planRes.ok || !planJson?.plan) throw new Error(planJson?.error ?? "plan_failed");
+        made = planJson.plan;
+        madePlan.current = { key: planKey, plan: made };
+      }
 
       setStatus("Saving your book…");
       const finalTitle = title.trim() || made.title || settings.theme;
@@ -95,6 +130,7 @@ export function ColoringBrief({ defaultAuthor = "" }: { defaultAuthor?: string }
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          requestId: creationId.current,
           idea: `A coloring book about ${settings.theme}`,
           formatSlug: "coloring-book",
           title: finalTitle,
@@ -109,7 +145,14 @@ export function ColoringBrief({ defaultAuthor = "" }: { defaultAuthor?: string }
         }),
       });
       const createJson = (await createRes.json().catch(() => null)) as { book?: { id: string }; error?: string } | null;
-      if (!createRes.ok || !createJson?.book?.id) throw new Error(createJson?.error ?? "create_failed");
+      if (!createRes.ok || !createJson?.book?.id) {
+        const code = createJson?.error ?? "server_unavailable";
+        // The server said no book was made (and refunded it): retry as a new request.
+        if (createJson?.error === "create_failed" || createJson?.error === "request_spent") {
+          creationId.current = newRequestId();
+        }
+        throw new Error(code === "request_spent" ? "create_failed" : code);
+      }
       router.push(`/coloring/${createJson.book.id}`);
     } catch (err) {
       setError(friendly(err instanceof Error ? err.message : ""));
@@ -263,10 +306,31 @@ export function ColoringBrief({ defaultAuthor = "" }: { defaultAuthor?: string }
             </p>
           ) : null}
 
+          <div
+            className={`rounded-2xl border px-4 py-3 text-sm ${
+              short ? "border-destructive/40" : "border-primary/30 bg-primary-soft"
+            }`}
+          >
+            <p>
+              This coloring book uses <span className="font-bold">{COLORING_BOOK_CREDITS} credits</span>: the plan,
+              every page drawn once, up to {3} redraws per page and its cover. You have{" "}
+              <span className="font-bold tabular-nums">{balance.toLocaleString("en-US")}</span>.
+            </p>
+            {short ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Not enough credits.{" "}
+                <a href="/account#plan-heading" className="font-semibold text-foreground underline underline-offset-4">
+                  Move up a tier
+                </a>{" "}
+                or wait for your renewal.
+              </p>
+            ) : null}
+          </div>
+
           <div className="flex justify-end">
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || short}
               onClick={() => void plan()}
               className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary hover:bg-primary-strong disabled:opacity-60"
             >

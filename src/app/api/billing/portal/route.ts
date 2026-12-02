@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentProfile } from "@/lib/auth/session";
-import { getStripe, stripeConfigured } from "@/lib/billing/stripe";
+import { ensurePortalConfiguration, getStripe, stripeConfigured } from "@/lib/billing/stripe";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { originAllowed } from "@/lib/request-origin";
 
@@ -10,7 +10,9 @@ const WINDOW_MS = 60 * 60 * 1000;
 /**
  * POST → { url }
  *
- * Stripe's own billing portal: invoices, card, plan change, cancellation.
+ * Stripe's own billing portal: invoices, card and cancellation. Changing
+ * the credit tier is NOT offered there: it goes through /api/billing/tier,
+ * which applies the credits rule (up now with a new cycle, down at renewal).
  * Only for an account that has a Stripe customer, so has paid at least once.
  */
 export async function POST(request: Request) {
@@ -25,8 +27,10 @@ export async function POST(request: Request) {
   if (!rate.ok) return NextResponse.json({ error: "rate_limited" }, { status: 429 });
 
   try {
+    const configuration = await ensurePortalConfiguration();
     const session = await getStripe().billingPortal.sessions.create({
       customer,
+      configuration,
       return_url: `${new URL(request.url).origin}/account`,
     });
     return NextResponse.json({ url: session.url });

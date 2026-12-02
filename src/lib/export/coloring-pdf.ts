@@ -1,5 +1,6 @@
 import "server-only";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
+import { pdfSafeText } from "@/lib/export/pdf-text";
 
 /**
  * A coloring book as a PDF, page by page, without a browser: every page is
@@ -72,23 +73,25 @@ export async function renderColoringPdf(input: ColoringPdfInput): Promise<{ file
     page.drawImage(image, { x: (PAGE.width - width) / 2, y: (PAGE.height - height) / 2, width, height });
   }
 
-  // Title page.
+  // Title page. Helvetica sets only WinAnsi: "Łukasz" or an emoji would throw.
   {
     const page = pdf.addPage([PAGE.width, PAGE.height]);
-    const lines = wrap(input.title, bold, 34, PAGE.width - MARGIN * 4);
+    const subtitle = input.subtitle ? pdfSafeText(input.subtitle, regular) : "";
+    const author = pdfSafeText(input.author.toUpperCase(), regular);
+    const lines = wrap(pdfSafeText(input.title, bold), bold, 34, PAGE.width - MARGIN * 4);
     let y = PAGE.height * 0.62;
     for (const line of lines) {
       centered(page, line, bold, 34, y);
       y -= 42;
     }
-    if (input.subtitle) {
+    if (subtitle) {
       y -= 8;
-      for (const line of wrap(input.subtitle, regular, 15, PAGE.width - MARGIN * 4)) {
+      for (const line of wrap(subtitle, regular, 15, PAGE.width - MARGIN * 4)) {
         centered(page, line, regular, 15, y, SOFT);
         y -= 20;
       }
     }
-    if (input.author) centered(page, input.author.toUpperCase(), regular, 11, PAGE.height * 0.2, SOFT);
+    if (author) centered(page, author, regular, 11, PAGE.height * 0.2, SOFT);
   }
 
   // "This book belongs to" page.

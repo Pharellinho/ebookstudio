@@ -1,7 +1,8 @@
 // TEMPORARY test bench for the cover brief — four subjects from four
-// registers. Dev only: answers 404 in production. Delete after tuning.
+// registers. Dev only and signed in only (see ../guard.ts). Delete after tuning.
 import { mkdir, writeFile } from "fs/promises";
 import { NextResponse } from "next/server";
+import { devGate, tempPath } from "../guard";
 import { formats } from "@/lib/content";
 import { DEV_SINGLE_VARIANT, coverBrief, coverDirections, coverPrompt, generateCover } from "@/lib/generation/cover-art";
 
@@ -83,13 +84,15 @@ const SUBJECTS = [
 ];
 
 export async function GET(request: Request) {
-  if (process.env.NODE_ENV === "production") {
-    return NextResponse.json({ error: "not_found" }, { status: 404 });
-  }
+  // Signed in, and in `next dev` only: each call spends OpenAI money.
+  const gate = await devGate();
+  if (gate instanceof NextResponse) return gate;
   const url = new URL(request.url);
   const withImages = url.searchParams.get("images") === "1";
   const only = url.searchParams.get("only")?.split(",").filter(Boolean);
-  const outDir = url.searchParams.get("out") ?? "/tmp/cover-test";
+  // Writes stay in the temp folders, whatever ?out= says.
+  const outDir = tempPath(url.searchParams.get("out"), "/tmp/cover-test");
+  if (!outDir) return NextResponse.json({ error: "out must be inside /tmp" }, { status: 400 });
   const single = DEV_SINGLE_VARIANT || url.searchParams.get("single") === "1";
   const quality = url.searchParams.get("quality") ?? undefined;
   /* ?variants=recipes,productivity — subjects that still get all three

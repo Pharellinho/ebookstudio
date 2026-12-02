@@ -46,9 +46,18 @@ function originAllowed(request: Request): boolean {
   }
 }
 
+/* The waitlist is closed: the studio is open to everyone, and its emails
+   promised a founding rate that no longer exists. Nothing on the site posts
+   here any more; a stray request is told where to go instead of being
+   signed up and emailed an offer we would not honour. */
+const WAITLIST_CLOSED = true;
+
 export async function POST(request: Request) {
   if (!originAllowed(request)) {
     return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
+  if (WAITLIST_CLOSED) {
+    return NextResponse.json({ error: "waitlist_closed", signup: "/signup" }, { status: 410 });
   }
 
   const ip = getClientIp(request);

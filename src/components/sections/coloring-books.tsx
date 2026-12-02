@@ -38,9 +38,13 @@ export function ColoringBooks() {
             ))}
           </ul>
 
-          <ButtonLink href="/signup" size="lg" className="mt-8">
+          <ButtonLink href="/pricing" size="lg" className="mt-8">
             Start a coloring book
           </ButtonLink>
+          <p className="mt-3 text-sm text-muted-foreground">
+            Part of Pro. Your free first book is an ebook; coloring books use
+            credits, because every page is drawn.
+          </p>
         </div>
 
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-2">

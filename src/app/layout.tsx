@@ -91,11 +91,22 @@ const structuredData = {
   ],
 };
 
+/* Runs before the page paints. Clerk keeps a readable `__client_uat`
+   cookie (0 when signed out, a timestamp when signed in; with a suffixed
+   copy per app). When it says signed in, <html> gets data-auth="in" and the
+   public header shows "Open studio" from the first frame, instead of a flash
+   of "Log in" while static HTML waits for Clerk. AuthStateSync, in the
+   marketing layout, corrects it from Clerk itself once Clerk has loaded.
+   It only reads the cookie, never writes it. */
+const AUTH_HINT_SCRIPT = `(function(){try{var c=document.cookie;var v=c.match(/(?:^|; *)__client_uat_[^=;]+=[0-9]+/g)||c.match(/(?:^|; *)__client_uat=[0-9]+/g)||[];if(v.some(function(x){return /=[1-9]/.test(x)}))document.documentElement.setAttribute("data-auth","in")}catch(e){}})();`;
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <ClerkProvider
       signInUrl="/login"
       signUpUrl="/signup"
+      signInFallbackRedirectUrl="/dashboard"
+      signUpFallbackRedirectUrl="/create"
       afterSignOutUrl="/"
       appearance={{
         variables: {
@@ -106,8 +117,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <html
         lang="en"
         className={`${dmSans.variable} ${spaceGrotesk.variable} ${sourceSerif.variable} ${caveat.variable} h-full`}
+        // data-auth is set by AUTH_HINT_SCRIPT before React hydrates.
+        suppressHydrationWarning
       >
         <body className="min-h-dvh bg-background text-foreground">
+          <script suppressHydrationWarning dangerouslySetInnerHTML={{ __html: AUTH_HINT_SCRIPT }} />
           <script
             type="application/ld+json"
             suppressHydrationWarning

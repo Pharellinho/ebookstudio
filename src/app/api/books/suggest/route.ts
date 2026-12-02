@@ -8,6 +8,7 @@ import {
 } from "@/lib/generation/scribe";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { originAllowed } from "@/lib/request-origin";
+import { IDEA_MAX_LENGTH } from "@/lib/idea-handoff";
 
 const LIMIT = 40;
 const WINDOW_MS = 60 * 60 * 1000;
@@ -56,7 +57,9 @@ export async function POST(request: Request) {
       ? (body as { idea: string }).idea.trim()
       : "";
 
-  if (idea.length < 8 || idea.length > 800) {
+  // Same ceiling as the landing box and POST /api/books: a longer idea
+  // carried over from the landing must not be refused at the first step.
+  if (idea.length < 8 || idea.length > IDEA_MAX_LENGTH) {
     return NextResponse.json({ error: "invalid_idea" }, { status: 400 });
   }
 

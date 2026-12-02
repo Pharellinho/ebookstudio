@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { ColoringBrief } from "@/components/app/coloring-brief";
 import { UpgradePanel } from "@/components/app/upgrade-panel";
 import { getCurrentProfile } from "@/lib/auth/session";
-import { planAllowsColoring } from "@/lib/billing/plans";
+import { COLORING_BOOK_CREDITS, planAllowsColoring } from "@/lib/billing/plans";
 
 export const metadata: Metadata = {
   title: "Coloring books",
@@ -17,14 +17,14 @@ export default async function ColoringPage() {
       <div className="mx-auto max-w-3xl space-y-4">
         <UpgradePanel
           title="The coloring book studio"
-          body="Plan a coloring book from a theme, have every page drawn as clean black lines, then download the pack for KDP, Etsy and your own site. Every page is drawn by the image model, which is why the studio comes with a plan."
+          body={`Plan a coloring book from a theme, have every page drawn as clean black lines, then download the pack for KDP, Etsy and your own site. The studio is part of Pro: a coloring book uses ${COLORING_BOOK_CREDITS} credits, because every page is drawn by the image model.`}
         />
       </div>
     );
   }
   return (
     <div className="space-y-4">
-      <ColoringBrief defaultAuthor={profile?.displayName ?? ""} />
+      <ColoringBrief defaultAuthor={profile?.displayName ?? ""} balance={profile?.billing.creditsBalance ?? 0} />
     </div>
   );
 }

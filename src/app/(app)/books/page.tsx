@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { BookCardActions } from "@/components/app/book-card-actions";
-import { ResumeIdeaLink } from "@/components/app/resume-idea-link";
 import { Plus } from "lucide-react";
 import { getCurrentProfile } from "@/lib/auth/session";
 import { listBooksForUser } from "@/lib/books";
@@ -106,9 +105,10 @@ export default async function BooksPage() {
                     {card}
                   </Link>
                 ) : (
-                  <ResumeIdeaLink idea={book.idea} className={cardClass}>
+                  /* Picks the same book up where it stopped, never a new one. */
+                  <Link href={`/create?resume=${book.id}`} className={cardClass}>
                     {card}
-                  </ResumeIdeaLink>
+                  </Link>
                 )}
               </BookCardActions>
             );

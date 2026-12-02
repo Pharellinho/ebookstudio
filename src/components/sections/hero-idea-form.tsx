@@ -6,13 +6,15 @@ import { ArrowRight } from "lucide-react";
 import { TypedPlaceholder } from "@/components/typed-placeholder";
 import { IDEA_MAX_LENGTH, saveHandoffIdea } from "@/lib/idea-handoff";
 
-/* Written in the product's voice: each one is a book someone could sell. */
+/* Written in the product's voice: each one is a book someone could sell.
+   Ebooks only: this box leads to Scribe, which writes text, so a coloring
+   book idea typed here came back as a prose guide. Coloring books start in
+   the coloring studio (see /ebook-types/coloring-book). */
 const PROMPTS = [
   "A 30-day meal plan for people who hate cooking on weeknights",
   "The freelancer's guide to pricing work without underselling it",
   "A calm bedtime routine workbook for parents of toddlers",
   "How to grow tomatoes on a balcony, from seed to first harvest",
-  "A coloring book of deep-sea creatures for curious kids",
 ] as const;
 
 const EXAMPLES = [

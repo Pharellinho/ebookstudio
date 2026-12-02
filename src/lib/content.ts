@@ -29,7 +29,7 @@ export const formats: EbookFormat[] = [
     highlights: [
       "Punchy chapters written for skimmers",
       "Opt-in ready cover and title page",
-      "Clear call to action on the final page",
+      "A last page you edit to point readers to your offer",
     ],
   },
   {
@@ -44,9 +44,9 @@ export const formats: EbookFormat[] = [
       "A structured report with findings, context and takeaways your audience can act on.",
     audience: "Consultants and agencies publishing point-of-view content.",
     highlights: [
-      "Executive summary and key findings",
+      "Chapters that state a finding, not just a topic",
       "Section intros written for scanning",
-      "Charts and data placeholders you can fill",
+      "No invented studies or statistics",
     ],
   },
   {
@@ -62,8 +62,8 @@ export const formats: EbookFormat[] = [
     audience: "Creators selling practical knowledge on Amazon KDP or Gumroad.",
     highlights: [
       "Numbered steps with worked examples",
-      "Checklists at the end of every chapter",
-      "Troubleshooting and FAQ sections",
+      "Every chapter ends on a concrete next step",
+      "The common mistakes, and how to avoid them",
     ],
   },
   {
@@ -78,9 +78,9 @@ export const formats: EbookFormat[] = [
       "Exercises, prompts and reflection questions readers actually complete.",
     audience: "Coaches and therapists who want clients to do the work.",
     highlights: [
-      "Fillable exercise pages",
-      "Reflection prompts per chapter",
-      "Progress trackers and summaries",
+      "An exercise to close every chapter",
+      "A print-ready PDF to hand to clients",
+      "Every page editable before you share it",
     ],
   },
   {
@@ -96,8 +96,8 @@ export const formats: EbookFormat[] = [
     audience: "Course creators on Teachable, Kajabi or Skool.",
     highlights: [
       "Chapter per lesson or module",
-      "Recap sheets and action items",
-      "Consistent terminology across the book",
+      "An action step to close every chapter",
+      "Chapters in the order of your curriculum",
     ],
   },
   {
@@ -109,11 +109,11 @@ export const formats: EbookFormat[] = [
     credits: 60,
     regenCredits: 30,
     summary:
-      "A full-length novel with an outline, a character bible and chapter-by-chapter prose.",
+      "A full-length novel with an outline you approve and chapter-by-chapter prose.",
     audience: "Indie authors publishing serial fiction.",
     highlights: [
       "Outline approved before writing starts",
-      "Character bible keeps voices consistent",
+      "Chapters written one by one, in story order",
       "Scene-level pacing across the whole book",
     ],
   },
@@ -143,11 +143,11 @@ export const steps = [
   },
   {
     title: "Approve the title and outline",
-    body: "You get title options and an editable table of contents before a single chapter is written.",
+    body: "Pick one of the suggested titles or write your own, then review the chapter outline before a single chapter is written.",
   },
   {
     title: "Watch chapters get written live",
-    body: "Full prose, not summaries. Every chapter keeps the context of the ones before it.",
+    body: "Full prose, not summaries. Chapters are written one after another, each from its line in the outline you approved.",
   },
   {
     title: "Download store-ready files",
@@ -159,7 +159,7 @@ export const features = [
   {
     icon: "sparkles",
     title: "One sentence to a full manuscript",
-    body: "8,000 to 18,000 words depending on the format, written chapter by chapter with persistent context.",
+    body: "8,000 to 18,000 words depending on the format, written chapter by chapter from the outline you approved.",
   },
   {
     icon: "layout",
@@ -169,7 +169,7 @@ export const features = [
   {
     icon: "file",
     title: "Typeset PDF, not a text dump",
-    body: "Title page, clickable table of contents, chapter breaks, page numbers and widow control.",
+    body: "Title page, table of contents, chapter breaks, running heads and page numbers.",
   },
   {
     icon: "refresh",
@@ -188,51 +188,21 @@ export const features = [
   },
 ];
 
-export type PricingTier = {
-  name: string;
-  /** Dollars per month; 0 is the free tier. */
-  price: number;
-  credits: number;
-  note: string;
-  popular?: boolean;
-};
-
-/* Three tiers, no more. Prices here are the only source: the pricing table,
-   the landing section and the /pricing schema all read this array. */
-export const pricingTiers: PricingTier[] = [
-  {
-    price: 0,
-    credits: 0,
-    name: "Free",
-    note: "One complete book. Read it all on screen — export stays locked.",
-  },
-  {
-    price: 29,
-    credits: 300,
-    name: "Studio",
-    note: "Around 8 lead magnets or 6 how-to guides",
-  },
-  {
-    price: 49,
-    credits: 750,
-    name: "Studio Plus",
-    popular: true,
-    note: "The sweet spot for weekly publishing",
-  },
-];
-
-/* Only what is actually built. Cover regeneration, analytics and priority
-   support do not exist yet, so they are not promised here. */
+/* The free account and Pro. Pro is one plan sold in six credit tiers (see
+   CREDIT_TIERS in src/lib/billing/plans.ts, the only source of prices):
+   every tier opens the same features, only the monthly credits change. */
 export const proFeatures = [
-  "Unlimited PDF, EPUB and DOCX exports",
-  "Commercial rights on everything you generate",
+  "Every ebook format, paid in credits",
+  "PDF, EPUB, DOCX and Amazon KDP files",
   "Coloring book studio",
+  "Extra cover runs",
+  "Commercial rights on everything you generate",
 ];
 
 export const freeFeatures = [
-  "One complete book, written end to end",
+  "One complete ebook, written end to end",
   "Read every page in the studio",
-  "Export unlocks when you upgrade",
+  "Exports unlock with Pro",
 ];
 
 export const homeFaqs = [
@@ -242,15 +212,15 @@ export const homeFaqs = [
   },
   {
     q: "What does it cost?",
-    a: "$29/mo for 300 credits, which covers several books a month depending on the format. You can cancel at any time and keep every file you have already exported.",
+    a: "Pro starts at $29/mo for 300 credits, which covers several books a month depending on the format. Bigger tiers add credits, up to 2,000 a month for $99. You can cancel at any time and keep every file you have already exported.",
   },
   {
     q: "Is there a free plan?",
-    a: "No. Creating, exporting and selling books requires a paid plan, which is what pays for the generation itself. You choose your plan when you create your account.",
+    a: "Yes. Your first ebook is free: written end to end and readable in full on screen, no card required. Exporting the files, the coloring studio and further books come with Pro.",
   },
   {
     q: "Will I own the ebooks I create?",
-    a: "Yes. Every plan includes a commercial licence, so you can sell your books on Amazon KDP, Etsy, Apple Books, Gumroad or your own site without paying royalties to us.",
+    a: "Yes. You own what you create, and Pro includes a commercial licence, so you can sell your books on Amazon KDP, Etsy, Apple Books, Gumroad or your own site without paying royalties to us.",
   },
   {
     q: "What if I change my mind?",
@@ -261,11 +231,11 @@ export const homeFaqs = [
 export const faqs = [
   {
     q: "Do I own the ebooks I create?",
-    a: "Yes. Every plan includes a commercial licence, so you can sell your books on Amazon KDP, Etsy, Apple Books, Gumroad or your own website without paying royalties to us.",
+    a: "Yes. You own what you create, and Pro includes a commercial licence, so you can sell your books on Amazon KDP, Etsy, Apple Books, Gumroad or your own website without paying royalties to us.",
   },
   {
     q: "How long does it take to generate a book?",
-    a: "A lead magnet takes a few minutes. A full fiction novel takes closer to thirty minutes because each chapter is written in sequence with the full context of the story so far.",
+    a: "A lead magnet takes a few minutes. A full fiction novel takes closer to thirty minutes, because it has the most chapters and they are written one after another, in story order.",
   },
   {
     q: "Can I edit the text before publishing?",
@@ -277,11 +247,11 @@ export const faqs = [
   },
   {
     q: "How do credits work?",
-    a: "Each format costs a fixed number of credits, and regenerating a chapter or cover costs less than a full book. Credits refresh every month and do not roll over.",
+    a: "Each format costs a fixed number of credits, shown before you start. Your balance is reset to your tier's credits at every monthly renewal; unused credits do not roll over. If you run out, you can move up a tier right away or wait for your renewal.",
   },
   {
     q: "Can I try it before paying?",
-    a: "Yes. Your first book is free: written end to end and readable in full on screen. Exporting the files, the coloring studio and further books come with a plan, from $29/mo, cancelled at any time.",
+    a: "Yes. Your first book is free: written end to end and readable in full on screen. Exporting the files, the coloring studio and further books come with Pro, from $29/mo, cancelled at any time.",
   },
 ];
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import {
   Bold,
@@ -16,6 +16,14 @@ import { applyFaithfulTextEncoding } from "@/lib/editor/faithful-text";
 import { cn } from "@/lib/cn";
 
 const SAVE_DEBOUNCE_MS = 2000;
+/* A save that failed for a passing reason is sent again on its own, sooner
+   at first, then every half minute for as long as the page is open. */
+const RETRY_DELAYS_MS = [3_000, 6_000, 15_000, 30_000];
+/* Browsers refuse a keepalive request once the keepalive bodies in flight
+   add up to 64 KiB, counted in bytes, across the whole page. */
+const KEEPALIVE_BUDGET_BYTES = 60_000;
+/* At most this many unconfirmed texts are named to the server (it reads as many). */
+const SENT_HASHES_MAX = 20;
 
 type SaveState =
   | { kind: "idle" }
@@ -23,12 +31,319 @@ type SaveState =
   | { kind: "saved"; at: Date }
   | { kind: "error"; message: string };
 
-function friendlyError(status: number | null): string {
-  if (status === 409) return "Scribe is still writing this book. Your edits are kept on screen; they will be saved once it finishes.";
-  if (status === 413) return "This chapter is too long to save. Split it in two.";
-  if (status === 404) return "This chapter no longer exists. Your text is still on screen — copy it before leaving.";
-  if (status === null) return "Could not reach the server. Your text is safe on screen; saving again at your next pause.";
-  return "Could not save. Your text is safe on screen; saving again at your next pause.";
+const IDLE: SaveState = { kind: "idle" };
+
+type Failure = {
+  message: string;
+  /** Sent again on a timer: the cause is expected to pass. */
+  retry: boolean;
+  /** Saving stops for this chapter: sending again could only do harm. */
+  halt: boolean;
+};
+
+function failureFor(status: number | null, code: string | undefined): Failure {
+  if (status === 409 && code === "conflict") {
+    return {
+      message:
+        "This chapter was changed in another tab or on another device. Your version is still on screen: copy what you need, then reload the page to see the newer one.",
+      retry: false,
+      halt: true,
+    };
+  }
+  if (status === 409) {
+    return {
+      message: "Scribe is still writing this book. Your edits are kept on screen and will be saved once it finishes.",
+      retry: true,
+      halt: false,
+    };
+  }
+  if (status === 413) {
+    return { message: "This chapter is too long to save. Split it in two.", retry: false, halt: false };
+  }
+  // Our own "not found" names the chapter; a bare 404 is the sign-in check
+  // in front of every API route turning away an expired session.
+  if (status === 404 && code === "not_found") {
+    return {
+      message: "This chapter no longer exists. Your text is still on screen — copy it before leaving.",
+      retry: false,
+      halt: true,
+    };
+  }
+  if (status === 401 || status === 404) {
+    return {
+      message: "You have been signed out. Sign in again in another tab: your text stays here and saves as soon as you are back.",
+      retry: true,
+      halt: false,
+    };
+  }
+  if (status === null) {
+    return {
+      message: "Could not reach the server. Your text is safe on screen; trying again shortly.",
+      retry: true,
+      halt: false,
+    };
+  }
+  if (status >= 500 || status === 429) {
+    return { message: "Could not save. Your text is safe on screen; trying again shortly.", retry: true, halt: false };
+  }
+  return { message: "Could not save. Your text is safe on screen; saving again at your next pause.", retry: false, halt: false };
+}
+
+/**
+ * Everything this tab knows about saving ONE chapter. It lives outside the
+ * editor on purpose: the editor is torn down on every chapter switch (and
+ * when the studio re-renders with newer data), but a save still running, a
+ * failed one waiting to be retried, and the text it carries must outlive it.
+ * Coming back to the chapter picks all of that up again.
+ */
+type ChapterSync = {
+  bookId: string;
+  chapterId: string;
+  url: string;
+  /** The chapter version on the server that the next save builds on. */
+  version: string | null;
+  /** The last text the server accepted from this tab. */
+  confirmed: string | null;
+  /** The newest text the server has not accepted yet; null when all is saved. */
+  pending: string | null;
+  /** SHA-256 of each text sent since `version` that was never confirmed. One
+      may have landed with its answer lost; the server then recognises the
+      chapter's new text as this tab's own instead of calling it a conflict. */
+  unconfirmed: string[];
+  /** The save running now. Never more than one per chapter, so an older
+      text can never land after a newer one. */
+  running: Promise<void> | null;
+  /** The debounce or the retry, whichever comes next. */
+  timer: number | undefined;
+  failures: number;
+  halted: boolean;
+  state: SaveState;
+  listeners: Set<() => void>;
+};
+
+const syncs = new Map<string, ChapterSync>();
+/* Called with what each save confirmed, so the studio stays in step. */
+const savedListeners = new Map<string, (body: string, version: string | null) => void>();
+let keepaliveBytes = 0;
+let unloadWatched = false;
+
+function isNewer(a: string | null, b: string | null): boolean {
+  if (!a) return false;
+  if (!b) return true;
+  return Date.parse(a) > Date.parse(b);
+}
+
+function syncFor(bookId: string, chapterId: string, version: string | null): ChapterSync {
+  const existing = syncs.get(chapterId);
+  if (existing) return existing;
+  const created: ChapterSync = {
+    bookId,
+    chapterId,
+    url: `/api/books/${bookId}/chapters/${chapterId}`,
+    version,
+    confirmed: null,
+    pending: null,
+    unconfirmed: [],
+    running: null,
+    timer: undefined,
+    failures: 0,
+    halted: false,
+    state: IDLE,
+    listeners: new Set(),
+  };
+  // Rendered on the server too: only the browser keeps state between pages.
+  if (typeof window !== "undefined") {
+    syncs.set(chapterId, created);
+    watchUnload();
+  }
+  return created;
+}
+
+/**
+ * The text a new editor for this chapter opens with. Its saves build on
+ * `sync.version`, so that must always be the version this text came from:
+ * then a save can only land over the text the author actually saw.
+ */
+function openingText(sync: ChapterSync, markdown: string, version: string | null): string {
+  // Typed but not saved yet (a failed save, or one still running).
+  if (sync.pending !== null) return sync.pending;
+  // Saved from this tab, newer than the page (Back/Forward shows the page as first loaded).
+  if (sync.confirmed !== null && isNewer(sync.version, version)) return sync.confirmed;
+  // The page's copy, and the page's version: if that copy is out of date,
+  // the first save is refused as a conflict instead of erasing the newer text.
+  if (!sync.running && sync.version !== version) {
+    sync.version = version;
+    sync.confirmed = null;
+    sync.unconfirmed = [];
+  }
+  return markdown;
+}
+
+/* Leaving the page with text the server has not accepted: warn. Kept for
+   the page's whole life, because a chapter's retries go on after its
+   editor is gone (another chapter, the Cover tab). */
+function watchUnload() {
+  if (unloadWatched) return;
+  unloadWatched = true;
+  window.addEventListener("beforeunload", (event) => {
+    for (const sync of syncs.values()) {
+      if (sync.pending !== null) {
+        event.preventDefault();
+        return;
+      }
+    }
+  });
+}
+
+function setSyncState(sync: ChapterSync, state: SaveState) {
+  sync.state = state;
+  for (const listener of sync.listeners) listener();
+}
+
+function noteEdit(sync: ChapterSync, text: string) {
+  sync.pending = text;
+  if (sync.halted) return;
+  window.clearTimeout(sync.timer);
+  sync.timer = window.setTimeout(() => void startSaving(sync), SAVE_DEBOUNCE_MS);
+}
+
+/** Sends what is pending now, or joins the save already running. */
+function startSaving(sync: ChapterSync): Promise<void> {
+  window.clearTimeout(sync.timer);
+  sync.timer = undefined;
+  if (!sync.running) {
+    const run: Promise<void> = saveLoop(sync).finally(() => {
+      if (sync.running === run) sync.running = null;
+    });
+    sync.running = run;
+  }
+  return sync.running;
+}
+
+/* One request at a time; text typed while it runs goes in the next one. */
+async function saveLoop(sync: ChapterSync): Promise<void> {
+  while (sync.pending !== null && !sync.halted) {
+    const body = sync.pending;
+    setSyncState(sync, { kind: "saving" });
+    const result = await send(sync, body);
+    if (result.ok) {
+      sync.version = result.version ?? sync.version;
+      sync.confirmed = body;
+      sync.unconfirmed = [];
+      sync.failures = 0;
+      if (sync.pending === body) sync.pending = null;
+      savedListeners.get(sync.chapterId)?.(body, sync.version);
+      if (sync.pending === null) setSyncState(sync, { kind: "saved", at: result.at });
+      continue;
+    }
+    /* No confirmation, which is not proof it was not saved: remember the
+       text, so the next save can show the server it was ours. */
+    const sent = await digestOf(body);
+    if (sent && !sync.unconfirmed.includes(sent)) {
+      sync.unconfirmed = [...sync.unconfirmed, sent].slice(-SENT_HASHES_MAX);
+    }
+    setSyncState(sync, { kind: "error", message: result.failure.message });
+    if (result.failure.halt) {
+      sync.halted = true;
+    } else if (result.failure.retry) {
+      const delay = RETRY_DELAYS_MS[Math.min(sync.failures, RETRY_DELAYS_MS.length - 1)];
+      sync.failures += 1;
+      window.clearTimeout(sync.timer);
+      sync.timer = window.setTimeout(() => void startSaving(sync), delay);
+    }
+    return;
+  }
+}
+
+/** Hex SHA-256 of the text, as the chapter route computes it; null where the browser has no Web Crypto. */
+async function digestOf(text: string): Promise<string | null> {
+  try {
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  } catch {
+    // Web Crypto exists only on https and localhost: the save simply goes without it.
+    return null;
+  }
+}
+
+async function send(
+  sync: ChapterSync,
+  body: string,
+): Promise<{ ok: true; version: string | null; at: Date } | { ok: false; failure: Failure }> {
+  const payload = JSON.stringify(
+    sync.version
+      ? {
+          body,
+          baseUpdatedAt: sync.version,
+          ...(sync.unconfirmed.length > 0 ? { sentSinceBase: sync.unconfirmed } : {}),
+        }
+      : { body },
+  );
+  /* keepalive lets a save finish when the tab is closed or reloaded, but
+     only within the browser's shared budget; past it the request would be
+     refused outright, so it goes out as a plain request instead. */
+  const bytes = new TextEncoder().encode(payload).length;
+  const keepalive = keepaliveBytes + bytes <= KEEPALIVE_BUDGET_BYTES;
+  if (keepalive) keepaliveBytes += bytes;
+
+  type Reply = { updatedAt?: string; error?: string };
+  let status: number | null = null;
+  let json: Reply | null = null;
+  try {
+    const res = await fetch(sync.url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      keepalive,
+    });
+    status = res.status;
+    json = (await res.json().catch(() => null)) as Reply | null;
+  } catch {
+    status = null;
+  } finally {
+    if (keepalive) keepaliveBytes -= bytes;
+  }
+
+  if (status === 200) {
+    const version = json?.updatedAt ?? null;
+    return { ok: true, version, at: version ? new Date(version) : new Date() };
+  }
+  return { ok: false, failure: failureFor(status, json?.error) };
+}
+
+/** True while any chapter of this book holds text the server has not accepted. */
+export function hasUnsavedChapters(bookId: string): boolean {
+  for (const sync of syncs.values()) {
+    if (sync.bookId === bookId && sync.pending !== null) return true;
+  }
+  return false;
+}
+
+/**
+ * Sends every chapter of this book that has unsaved text, now, and waits for
+ * the answers (at most `timeoutMs`). "saved" means everything typed is on
+ * the server, so a page that reads the chapters will show it.
+ */
+export async function flushChapterSaves(
+  bookId: string,
+  timeoutMs = 10_000,
+): Promise<"saved" | "failed" | "timeout"> {
+  const runs: Promise<void>[] = [];
+  for (const sync of syncs.values()) {
+    if (sync.bookId === bookId && sync.pending !== null && !sync.halted) runs.push(startSaving(sync));
+  }
+  if (runs.length > 0) {
+    let timer: number | undefined;
+    const outcome = await Promise.race([
+      Promise.all(runs).then(() => "done" as const),
+      new Promise<"timeout">((resolve) => {
+        timer = window.setTimeout(() => resolve("timeout"), timeoutMs);
+      }),
+    ]);
+    window.clearTimeout(timer);
+    if (outcome === "timeout") return "timeout";
+  }
+  return hasUnsavedChapters(bookId) ? "failed" : "saved";
 }
 
 /**
@@ -36,34 +351,53 @@ function friendlyError(status: number | null): string {
  * body in the database stays markdown, and the editor never sees more than
  * the active chapter.
  *
- * Saves 2s after the last keystroke. A failed save keeps the text on screen
- * and tries again at the next pause — nothing typed is ever thrown away.
+ * Saves 2s after the last keystroke, one request at a time, and only over
+ * the version it started from. A failed save keeps the text on screen and
+ * is sent again on its own; switching chapter and coming back shows the text
+ * as typed, saved or not — nothing typed is ever thrown away.
  */
 export function ChapterEditor({
   bookId,
   chapterId,
   markdown,
+  version,
   onSaved,
   onDraft,
 }: {
   bookId: string;
   chapterId: string;
   markdown: string;
-  /** Called with the markdown the server accepted, so the parent stays in step. */
-  onSaved: (chapterId: string, markdown: string) => void;
+  /** The chapter's updated_at that `markdown` comes from. */
+  version: string | null;
+  /** Called with the markdown (and version) the server accepted, so the parent stays in step. */
+  onSaved: (chapterId: string, markdown: string, version: string | null) => void;
   /** Called on every edit with the current markdown, for a live preview. */
   onDraft?: (chapterId: string, markdown: string) => void;
 }) {
-  const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
-  /* Anything the user typed that the server has not confirmed yet. */
-  const dirty = useRef(false);
-  const timer = useRef<number | undefined>(undefined);
-  const inFlight = useRef<Promise<void> | null>(null);
+  const [{ sync, startText }] = useState(() => {
+    const record = syncFor(bookId, chapterId, version);
+    return { sync: record, startText: openingText(record, markdown, version) };
+  });
+
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      sync.listeners.add(notify);
+      return () => {
+        sync.listeners.delete(notify);
+      };
+    },
+    [sync],
+  );
+  const saveState = useSyncExternalStore(
+    subscribe,
+    () => sync.state,
+    () => IDLE,
+  );
 
   const editor = useEditor(
     {
       extensions: chapterExtensions(),
-      content: markdown,
+      content: startText,
       contentType: "markdown",
       immediatelyRender: false,
       editorProps: {
@@ -76,87 +410,29 @@ export function ChapterEditor({
       onCreate: ({ editor: created }) => applyFaithfulTextEncoding(created),
       onUpdate: ({ editor: current, transaction }) => {
         if (!transaction.docChanged) return;
-        dirty.current = true;
-        onDraft?.(chapterId, current.getMarkdown());
-        scheduleSave();
+        const text = current.getMarkdown();
+        noteEdit(sync, text);
+        onDraft?.(chapterId, text);
       },
     },
     // Rebuilt when the chapter changes: never more than one chapter loaded.
     [chapterId],
   );
 
-  function scheduleSave() {
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void save(), SAVE_DEBOUNCE_MS);
-  }
-
-  async function save() {
-    if (!editor || editor.isDestroyed || !dirty.current) return;
-    if (inFlight.current) {
-      // A save is running: run again right after it, with the newer text.
-      await inFlight.current;
-      scheduleSave();
-      return;
-    }
-
-    const body = editor.getMarkdown();
-    setSaveState({ kind: "saving" });
-
-    const run = (async () => {
-      let status: number | null = null;
-      let updatedAt: string | null = null;
-      try {
-        const res = await fetch(`/api/books/${bookId}/chapters/${chapterId}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ body }),
-        });
-        status = res.status;
-        const json = (await res.json().catch(() => null)) as { updatedAt?: string } | null;
-        updatedAt = json?.updatedAt ?? null;
-      } catch {
-        status = null;
-      }
-
-      if (status !== 200) {
-        setSaveState({ kind: "error", message: friendlyError(status) });
-        return;
-      }
-      // Only what the server confirmed counts as saved. Typing that happened
-      // meanwhile keeps `dirty` true through the next onUpdate.
-      if (editor.getMarkdown() === body) dirty.current = false;
-      onSaved(chapterId, body);
-      setSaveState({ kind: "saved", at: updatedAt ? new Date(updatedAt) : new Date() });
-    })();
-
-    inFlight.current = run;
-    try {
-      await run;
-    } finally {
-      inFlight.current = null;
-    }
-  }
-
-  /* Leaving the page with unsaved edits: warn, and try to flush. */
+  /* The studio hears about every confirmed save, even one that lands after
+     this editor is gone. */
   useEffect(() => {
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!dirty.current) return;
-      event.preventDefault();
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, []);
+    savedListeners.set(chapterId, (body, saved) => onSaved(chapterId, body, saved));
+  }, [chapterId, onSaved]);
 
-  /* Unmount (chapter switch): fire a last save with whatever is pending. */
   useEffect(() => {
+    // Back on a chapter whose save failed: try again now, not at the next timer.
+    if (sync.pending !== null && !sync.halted && !sync.running) void startSaving(sync);
     return () => {
-      window.clearTimeout(timer.current);
-      if (dirty.current && editor && !editor.isDestroyed) {
-        void save();
-      }
+      // Chapter switch: send what is pending right away instead of after the pause.
+      if (sync.pending !== null && !sync.halted) void startSaving(sync);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor]);
+  }, [sync]);
 
   const active = useEditorState({
     editor,

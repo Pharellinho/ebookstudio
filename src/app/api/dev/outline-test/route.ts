@@ -1,14 +1,16 @@
 // TEMPORARY dev-only check: builds an outline for ?idea= with the real
-// prompts, optionally with ?model= for comparisons. 404 in production.
+// prompts, optionally with ?model= for comparisons. Dev only and signed in
+// only (see ../guard.ts).
 import { NextResponse } from "next/server";
+import { devGate } from "../guard";
 import { generateOutline, generateVerifiedOutline, verifyOutline } from "@/lib/generation/run";
 
 export const maxDuration = 120;
 
 export async function GET(request: Request) {
-  if (process.env.NODE_ENV === "production") {
-    return NextResponse.json({ error: "not_found" }, { status: 404 });
-  }
+  // Signed in, and in `next dev` only: each call spends OpenAI money.
+  const gate = await devGate();
+  if (gate instanceof NextResponse) return gate;
   const url = new URL(request.url);
   const idea = url.searchParams.get("idea") ?? "Cameroonian recipes and how to cook them";
   const formatSlug = url.searchParams.get("format") ?? "how-to-guide";

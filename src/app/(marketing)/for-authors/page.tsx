@@ -20,11 +20,11 @@ const content: UseCaseContent = {
     },
     {
       title: "Formatting eats the launch week",
-      body: "Chapter breaks, running heads, page numbers, a clickable table of contents. The export handles all of it at KDP trim sizes so you are not fighting a layout tool.",
+      body: "Chapter breaks, running heads, page numbers, a table of contents (clickable in the EPUB). The export handles all of it at KDP trim sizes so you are not fighting a layout tool.",
     },
     {
       title: "Series consistency drifts",
-      body: "A character bible and a persistent outline keep names, voices and timelines aligned across a full novel instead of drifting by chapter twelve.",
+      body: "The outline you approve stays the plan for every chapter, so a full novel follows one arc instead of drifting by chapter twelve.",
     },
   ],
   outcomes: [

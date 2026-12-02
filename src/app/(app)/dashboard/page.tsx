@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { BookCardActions } from "@/components/app/book-card-actions";
-import { ResumeIdeaLink } from "@/components/app/resume-idea-link";
+import { PendingIdeaBanner } from "@/components/app/pending-idea-banner";
 import {
   BookOpen,
   Clock,
@@ -63,6 +63,7 @@ export default async function DashboardPage() {
 
   return (
     <div className="mx-auto flex min-h-full max-w-6xl flex-col gap-8 pb-4">
+      <PendingIdeaBanner />
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-[2rem] font-extrabold tracking-tight sm:text-4xl">
@@ -146,14 +147,19 @@ export default async function DashboardPage() {
             );
             return (
               <BookCardActions key={book.id} bookId={book.id} title={cardTitle}>
-                {book.status === "ready" ? (
+                {book.format_slug === "coloring-book" ? (
+                  <Link href={`/coloring/${book.id}`} className={cardClass}>
+                    {card}
+                  </Link>
+                ) : book.status === "ready" ? (
                   <Link href={`/studio/${book.id}`} className={cardClass}>
                     {card}
                   </Link>
                 ) : (
-                  <ResumeIdeaLink idea={book.idea} className={cardClass}>
+                  /* Picks the same book up where it stopped, never a new one. */
+                  <Link href={`/create?resume=${book.id}`} className={cardClass}>
                     {card}
-                  </ResumeIdeaLink>
+                  </Link>
                 )}
               </BookCardActions>
             );

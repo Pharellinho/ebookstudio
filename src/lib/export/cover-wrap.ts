@@ -15,6 +15,7 @@ import {
 } from "pdf-lib";
 import { PNG } from "pngjs";
 import { decode as decodeJpeg } from "jpeg-js";
+import { pdfSafeText } from "@/lib/export/pdf-text";
 
 /**
  * The full cover a printer takes: one PDF page holding the back cover, the
@@ -67,6 +68,10 @@ const PT = 72;
 const DEFAULT_SAFETY_IN = 0.5;
 /** KDP prints spine text only from this width; narrower spines stay plain. */
 const MIN_SPINE_FOR_TEXT_IN = 0.25;
+/** KDP wants 0.0625 in clear on each side of the spine text. */
+const SPINE_MARGIN_IN = 0.0625;
+/** Below this the spine title is not worth printing. */
+const MIN_SPINE_TEXT_PT = 6;
 const FALLBACK_BACK = "#1a1f2e";
 
 function hexToRgb(hex: string): RGB {
@@ -178,6 +183,10 @@ export async function renderCoverWrap(input: CoverWrapInput): Promise<Buffer> {
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const page = pdf.addPage([totalW, totalH]);
+  /* Helvetica sets only WinAnsi; anything else would throw mid-pack. */
+  const title = pdfSafeText(input.title, bold);
+  const subtitle = input.subtitle ? pdfSafeText(input.subtitle, regular) : "";
+  const author = pdfSafeText(input.author, regular);
 
   /* Back and spine: one flat colour, bleed included. */
   page.drawRectangle({ x: backX, y: 0, width: frontX - backX, height: totalH, color: back });
@@ -205,22 +214,22 @@ export async function renderCoverWrap(input: CoverWrapInput): Promise<Buffer> {
   const bottom = bleed + safety;
   const titleSize = face > 5 * PT ? 30 : 24;
   let y = top - 0.35 * PT;
-  y = paragraph(page, wrap(input.title, bold, titleSize, box.width), bold, titleSize, ink, box, y, titleSize * 1.18);
-  if (input.subtitle) {
+  y = paragraph(page, wrap(title, bold, titleSize, box.width), bold, titleSize, ink, box, y, titleSize * 1.18);
+  if (subtitle) {
     y -= 6;
-    y = paragraph(page, wrap(input.subtitle, regular, 13, box.width), regular, 13, soft, box, y, 17);
+    y = paragraph(page, wrap(subtitle, regular, 13, box.width), regular, 13, soft, box, y, 17);
   }
   /* A short rule, then the description. */
   y -= 14;
   page.drawRectangle({ x: box.x + box.width / 2 - 18, y, width: 36, height: 1.5, color: soft });
   y -= 22;
-  const description = (input.description ?? []).map((line) => line.trim()).filter(Boolean).slice(0, 2);
+  const description = (input.description ?? []).map((line) => pdfSafeText(line, regular)).filter(Boolean).slice(0, 2);
   for (const line of description) {
     y = paragraph(page, wrap(line, regular, 12, box.width), regular, 12, soft, box, y, 16);
     y -= 4;
   }
-  if (input.author) {
-    const label = input.author.toUpperCase();
+  if (author) {
+    const label = pdfSafeText(author.toUpperCase(), regular);
     const size = 10;
     const width = regular.widthOfTextAtSize(label, size);
     page.drawText(label, { x: box.x + (box.width - width) / 2, y: bottom + 0.1 * PT, size, font: regular, color: soft });
@@ -228,21 +237,35 @@ export async function renderCoverWrap(input: CoverWrapInput): Promise<Buffer> {
 
   /* Spine text, only when the spine is wide enough to carry it, reading
      top to bottom as on a shelf. The same code runs with a zero spine: the
-     condition simply does not hold. */
-  if (d.spineWidth >= MIN_SPINE_FOR_TEXT_IN) {
-    const size = Math.min(14, Math.floor(spine * 0.5));
-    const text = input.title;
-    const available = totalH - 2 * bleed - 2 * safety;
-    const fits = bold.widthOfTextAtSize(text, size) <= available ? text : `${text.slice(0, 40)}…`;
-    const width = bold.widthOfTextAtSize(fits, size);
-    page.drawText(fits, {
-      x: spineX + spine / 2 + size * 0.35,
-      y: totalH / 2 + width / 2,
-      size,
-      font: bold,
-      color: ink,
-      rotate: degrees(-90),
-    });
+     condition simply does not hold.
+
+     Turned -90°, a glyph grows from its baseline towards +x (the front
+     cover): capitals take `ascent` to the right of the baseline, descenders
+     `descent` to the left. The baseline therefore sits half an ascent left
+     of the spine's centre, which centres the capitals on it, and the size
+     is capped so the descenders on one side and the capitals on the other
+     both keep KDP's 0.0625 in from the folds. */
+  if (d.spineWidth >= MIN_SPINE_FOR_TEXT_IN && title) {
+    const ascent = bold.heightAtSize(1, { descender: false });
+    const descent = bold.heightAtSize(1) - ascent;
+    const room = spine / 2 - SPINE_MARGIN_IN * PT;
+    const size = Math.min(14, Math.floor(spine * 0.5), Math.floor(room / (ascent / 2 + descent)));
+    if (size >= MIN_SPINE_TEXT_PT) {
+      const available = totalH - 2 * bleed - 2 * safety;
+      let fits = title;
+      while (bold.widthOfTextAtSize(fits, size) > available && fits.includes(" ")) {
+        fits = `${fits.slice(0, fits.lastIndexOf(" ")).replace(/[\s…]+$/, "")}…`;
+      }
+      const width = bold.widthOfTextAtSize(fits, size);
+      page.drawText(fits, {
+        x: spineX + spine / 2 - (ascent * size) / 2,
+        y: totalH / 2 + width / 2,
+        size,
+        font: bold,
+        color: ink,
+        rotate: degrees(-90),
+      });
+    }
   }
 
   if (input.guides) {

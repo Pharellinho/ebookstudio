@@ -5,16 +5,18 @@ import type { ReactNode } from "react";
 import type { BookDesign, BookTheme } from "@/lib/book-design";
 import { cn } from "@/lib/cn";
 import {
+  joinPieces,
   oversizeBlocks,
   packPages,
   splitBlocks,
   splitOversize,
+  splitParagraph,
   type Block,
   type MeasuredBlock,
   type PageCapacities,
 } from "@/lib/paginate";
 import { BookBlocks, Opener, RunningHead, bookVars } from "@/components/book/book-page";
-import { OPENER_GAP, SHEET, SHEET_BLEED, SHEET_CONTENT } from "@/components/book/book-sheets";
+import { ContentsBody, OPENER_GAP, SHEET, SHEET_CONTENT, useSheetBleed } from "@/components/book/book-sheets";
 
 /**
  * From chapters to sheets.
@@ -34,7 +36,8 @@ export type SheetSpec =
   | { kind: "cover" }
   | { kind: "blank" }
   | { kind: "title" }
-  | { kind: "contents" }
+  /** Entries `from` to `to` (inclusive) of the table of contents. */
+  | { kind: "contents"; from: number; to: number }
   | { kind: "chapter"; chapter: number; blocks: Block[]; folio: number }
   | { kind: "body"; chapter: number; blocks: Block[]; folio: number };
 
@@ -55,6 +58,14 @@ export type ChapterMeasure = {
   blocks: MeasuredBlock[];
 };
 
+/** What the measurer reads for the table of contents. */
+export type ContentsMeasure = {
+  /** Height above the first entry: the heading, its rule and the gap. */
+  heading: number;
+  /** Every entry, from the top of the contents column. */
+  entries: MeasuredBlock[];
+};
+
 export function capacitiesFor(measure: ChapterMeasure): PageCapacities {
   return {
     first: Math.max(0, SHEET_CONTENT.height - measure.opener),
@@ -67,10 +78,19 @@ export function chapterBlocks(chapters: ChapterSource[]): Block[][] {
   return chapters.map((chapter) => splitBlocks(chapter.markdown));
 }
 
+/* Paragraph pieces of about a third of the smaller page's room: small
+   enough to fill most of the space under an opener, few enough to measure
+   in one go. */
+function paragraphPieces(height: number, capacities: PageCapacities): number {
+  const piece = Math.max(48, Math.min(capacities.first, capacities.rest) / 3);
+  return Math.min(64, Math.max(2, Math.ceil(height / piece)));
+}
+
 /**
- * Replaces blocks that cannot fit any page with smaller ones, when the kind
- * allows it. Returns null when nothing changed, so the caller knows whether
- * a second measurement is worth it.
+ * Replaces blocks the pages would clip with smaller ones, when the kind
+ * allows it: tables by rows, code by lines, paragraphs between sentences.
+ * Returns null when nothing changed, so the caller knows whether a second
+ * measurement is worth it.
  */
 export function splitOversizeBlocks(
   blocksByChapter: Block[][],
@@ -81,11 +101,16 @@ export function splitOversizeBlocks(
   const next = blocksByChapter.map((blocks, chapter) => {
     const measure = measures[chapter];
     if (!measure) return blocks;
-    const tooTall = new Set(oversizeBlocks(measure.blocks, capacitiesFor(measure)));
+    const capacities = capacitiesFor(measure);
+    const tooTall = new Set(oversizeBlocks(measure.blocks, capacities));
     if (tooTall.size === 0) return blocks;
     return blocks.flatMap((block, index) => {
       if (!tooTall.has(index)) return [block];
-      const pieces = splitOversize(block, rowsPerPiece);
+      const height = measure.blocks[index].bottom - measure.blocks[index].top;
+      const pieces =
+        block.kind === "p"
+          ? splitParagraph(block, paragraphPieces(height, capacities))
+          : splitOversize(block, rowsPerPiece);
       if (pieces.length > 1) changed = true;
       return pieces;
     });
@@ -93,9 +118,30 @@ export function splitOversizeBlocks(
   return changed ? next : null;
 }
 
+/**
+ * Which entries each contents sheet holds: as many as fit under the
+ * heading, then a new sheet. Always at least one sheet, even for no entry.
+ */
+function contentsSheets(contents: ContentsMeasure | null, count: number): SheetSpec[] {
+  if (!contents || contents.entries.length !== count || count === 0) {
+    return [{ kind: "contents", from: 0, to: count - 1 }];
+  }
+  const room = Math.max(0, SHEET_CONTENT.height - contents.heading);
+  return packPages(contents.entries, { first: room, rest: room }).map(([from, to]) => ({ kind: "contents", from, to }));
+}
+
 /** Cover, blank, title, contents, then every chapter cut into sheets. Pure. */
-export function buildLayout(blocksByChapter: Block[][], measures: ChapterMeasure[]): BookLayout {
-  const sheets: SheetSpec[] = [{ kind: "cover" }, { kind: "blank" }, { kind: "title" }, { kind: "contents" }];
+export function buildLayout(
+  blocksByChapter: Block[][],
+  measures: ChapterMeasure[],
+  contents: ContentsMeasure | null = null,
+): BookLayout {
+  const sheets: SheetSpec[] = [
+    { kind: "cover" },
+    { kind: "blank" },
+    { kind: "title" },
+    ...contentsSheets(contents, blocksByChapter.length),
+  ];
   const chapterStart: number[] = [];
   const chapterFolio: number[] = [];
   let folio = 1;
@@ -114,7 +160,8 @@ export function buildLayout(blocksByChapter: Block[][], measures: ChapterMeasure
       sheets.push({
         kind: page === 0 ? "chapter" : "body",
         chapter,
-        blocks: blocks.slice(from, to + 1),
+        /* Pieces of one paragraph that share this page read as one. */
+        blocks: joinPieces(blocks.slice(from, to + 1)),
         folio,
       });
       folio += 1;
@@ -126,8 +173,9 @@ export function buildLayout(blocksByChapter: Block[][], measures: ChapterMeasure
 
 /**
  * Renders every chapter's opener, running head and blocks in an invisible
- * column the width of a sheet's content, waits for the fonts, measures, and
- * reports once. Mount it with a `key` that changes when the inputs do.
+ * column the width of a sheet's content, and the table of contents with
+ * every entry, waits for the fonts, measures, and reports once. Mount it
+ * with a `key` that changes when the inputs do.
  */
 export function LayoutMeasurer({
   chapters,
@@ -142,9 +190,12 @@ export function LayoutMeasurer({
   design: BookDesign;
   theme: BookTheme;
   bookTitle: string;
-  onMeasured: (measures: ChapterMeasure[]) => void;
+  onMeasured: (measures: ChapterMeasure[], contents: ContentsMeasure | null) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  /* The paperback interior's openers stay inside the margins; measure the
+     opener the sheets will actually draw. */
+  const bleed = useSheetBleed();
   const report = useRef(onMeasured);
   useEffect(() => {
     report.current = onMeasured;
@@ -177,9 +228,26 @@ export function LayoutMeasurer({
           blocks,
         };
       });
-      report.current(measures);
+      const probe = host.querySelector<HTMLElement>("[data-measure-contents]");
+      const list = probe?.querySelector<HTMLElement>("[data-contents-list]");
+      const contents: ContentsMeasure | null =
+        probe && list
+          ? {
+              heading: list.offsetTop,
+              entries: Array.from(probe.querySelectorAll<HTMLElement>("[data-contents-entry]")).map((el) => ({
+                kind: "li" as const,
+                top: el.offsetTop,
+                bottom: el.offsetTop + el.offsetHeight,
+              })),
+            }
+          : null;
+      report.current(measures, contents);
     };
 
+    /* Lay the column out before asking about fonts: a face that only some
+       characters need (a symbol, an emoji) starts loading when the layout
+       meets that character, and only then does `fonts.ready` wait for it. */
+    root.current?.getBoundingClientRect();
     /* Fonts that are still loading would make every height wrong. */
     const fonts = typeof document !== "undefined" ? document.fonts : undefined;
     if (fonts?.ready) {
@@ -190,7 +258,7 @@ export function LayoutMeasurer({
     return () => {
       cancelled = true;
     };
-  }, [blocksByChapter, design, theme, bookTitle]);
+  }, [blocksByChapter, design, theme, bookTitle, bleed]);
 
   return (
     <div
@@ -206,7 +274,7 @@ export function LayoutMeasurer({
       {chapters.map((chapter, index) => (
         <div key={chapter.id} data-measure-chapter="" className="relative pt-px">
           <div data-measure-opener="" style={{ paddingTop: SHEET.padTop }}>
-            <Opener design={design} theme={theme} number={index + 1} title={chapter.title} bleed={SHEET_BLEED} fixed />
+            <Opener design={design} theme={theme} number={index + 1} title={chapter.title} bleed={bleed} fixed />
           </div>
           {/* The running head's bottom margin is part of what it costs a page. */}
           <div data-measure-head="" className="flex flex-col">
@@ -223,6 +291,11 @@ export function LayoutMeasurer({
           </div>
         </div>
       ))}
+      {/* The table of contents as a contents sheet sets it, every entry in
+          one column, to learn how many entries a sheet holds. */}
+      <div data-measure-contents="" className="relative flex flex-col">
+        <ContentsBody entries={chapters.map((chapter) => ({ title: chapter.title, folio: 0 }))} theme={theme} />
+      </div>
     </div>
   );
 }
@@ -231,9 +304,11 @@ export function LayoutMeasurer({
  * Chapters in, sheets out — the whole measuring dance, for whoever renders
  * the sheets: the studio's reader and the print page behind the PDF.
  *
- * Pass 1 measures the blocks as split; while some block cannot fit any page
- * and can be broken up (a long table), another pass measures smaller
- * pieces: eight rows, then four, two, one. `measurer` must be rendered by
+ * Pass 1 measures the blocks as split; while some block would be clipped
+ * and can be broken up (a long table, a paragraph too long for the room
+ * under the opener or for a page), another pass measures smaller pieces:
+ * eight rows, then four, two, one; paragraphs between sentences, then
+ * between words. `measurer` must be rendered by
  * the caller while `layout` is null. `version` counts finished layouts;
  * `source` is the chapters the current layout was built from.
  */
@@ -265,7 +340,7 @@ export function useBookLayout(
     setLayout(null);
   }, [inputsKey, chapters]);
 
-  function handleMeasured(measures: ChapterMeasure[]) {
+  function handleMeasured(measures: ChapterMeasure[], contents: ContentsMeasure | null) {
     if (pass < 4) {
       const split = splitOversizeBlocks(blocksByChapter, measures, Math.max(1, 8 >> (pass - 1)));
       if (split) {
@@ -274,7 +349,7 @@ export function useBookLayout(
         return;
       }
     }
-    setLayout(buildLayout(blocksByChapter, measures));
+    setLayout(buildLayout(blocksByChapter, measures, contents));
     setVersion((v) => v + 1);
   }
 

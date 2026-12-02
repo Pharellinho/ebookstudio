@@ -30,8 +30,14 @@ export type BookRow = {
   cover_candidates?: CoverCandidate[] | null;
   /** Three-cover runs spent on this book. */
   cover_runs?: number | null;
+  /** The creation request, the credit spend and its amount, migration 0016. */
+  request_id?: string | null;
+  credit_op?: string | null;
+  credits_charged?: number | null;
   /** Per-format settings (coloring books), migration 0012. Null for ebooks. */
   settings?: ColoringSettings | null;
+  /** The writing run that holds the book, or the mark a Stop left (migration 0017). */
+  run_id?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -64,6 +70,11 @@ export async function createBook(input: {
   coverAuthor?: string | null;
   settings?: ColoringSettings | null;
   status?: BookRow["status"];
+  /** The client's id for this creation: the same id twice is one book. */
+  requestId?: string | null;
+  /** The credit spend that paid for it, and how much. */
+  creditOp?: string | null;
+  creditsCharged?: number;
 }): Promise<BookRow> {
   /* The id is minted here rather than by the database so the interior theme
      can be derived from it before the insert — same id, same theme, always. */
@@ -86,6 +97,9 @@ export async function createBook(input: {
     theme?: string;
     cover_author?: string | null;
     settings?: ColoringSettings | null;
+    request_id?: string | null;
+    credit_op?: string | null;
+    credits_charged?: number;
   };
   const base: BookInsert = {
     id,
@@ -96,6 +110,9 @@ export async function createBook(input: {
     subtitle: input.subtitle ?? null,
     outline: input.outline ?? null,
     status: input.status ?? "draft",
+    ...(input.requestId
+      ? { request_id: input.requestId, credit_op: input.creditOp ?? null, credits_charged: input.creditsCharged ?? 0 }
+      : {}),
   };
 
   const insert = (row: BookInsert) =>
@@ -124,8 +141,24 @@ export async function createBook(input: {
     ({ data, error } = await insert(base));
   }
 
-  if (error || !data) throw new Error(error?.message ?? "Failed to create book");
+  if (error || !data) {
+    const err = new Error(error?.message ?? "Failed to create book") as Error & { code?: string };
+    err.code = error?.code;
+    throw err;
+  }
   return data as BookRow;
+}
+
+/** The book a creation request already made, if any (double click, retry). */
+export async function getBookByRequest(userId: string, requestId: string): Promise<BookRow | null> {
+  const { data, error } = await admin()
+    .from("books")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("request_id", requestId)
+    .maybeSingle();
+  if (error) return null;
+  return (data as BookRow | null) ?? null;
 }
 
 export async function getBookForUser(
@@ -198,10 +231,267 @@ export async function touchBook(bookId: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
+/* A writing run beats this often: the book (and the chapter it holds) get a
+   fresh updated_at even while one long OpenAI call is streaming. */
+export const RUN_HEARTBEAT_MS = 10_000;
+
+/* A run that has not beaten for this long is dead, not busy: the platform
+   cut the function, or it crashed. Six missed beats, so a slow database
+   write never makes a live run look dead, and a dead one frees the book
+   within a minute instead of locking it behind "still being written". */
+export const RUN_STALE_AFTER_MS = 60_000;
+
+const RUNNING_STATUSES = ["outlining", "writing"] as const;
+
+/** True when a run that last wrote at `updatedAt` can be treated as dead. */
+export function isRunStale(updatedAt: string | null | undefined): boolean {
+  const last = Date.parse(updatedAt ?? "");
+  return !Number.isFinite(last) || Date.now() - last > RUN_STALE_AFTER_MS;
+}
+
+/* The status says a book is being written; books.run_id says by WHICH run:
+   the id the page sent with its request. Every write a run makes requires
+   its own id, so a run that lost the book (stopped, then resumed by a new
+   request) can neither write over the new run nor hand its book back to
+   draft. Until migration 0017 has been applied the column does not exist:
+   runs then go by the status alone, as before, and this flag stops asking
+   after the first refusal. */
+let runIdColumn = true;
+
+function runIdMissing(error: { message?: string } | null | undefined): boolean {
+  return Boolean(error?.message && /run_id/i.test(error.message));
+}
+
+/* Runs a query with the run_id condition, and once more without it when the
+   column does not exist yet. */
+async function withRunId<T extends { error: { message: string } | null }>(
+  query: (useRunId: boolean) => PromiseLike<T>,
+): Promise<T> {
+  const first = await query(runIdColumn);
+  if (!runIdColumn || !runIdMissing(first.error)) return first;
+  console.warn("books.run_id column missing — run supabase/migrations/0017_books_run_id.sql");
+  runIdColumn = false;
+  return query(false);
+}
+
+/* What a Stop leaves on a book nobody is writing yet: the request it gave
+   up on, which must not start writing when it arrives a moment later. */
+function cancelMark(attempt: string): string {
+  return `cancel:${attempt}`;
+}
+
+/** True when the reader already pressed Stop on this request (see stopBookRun). */
+export function runCancelled(book: Pick<BookRow, "run_id">, attempt: string): boolean {
+  return book.run_id === cancelMark(attempt);
+}
+
 /**
- * Lines the chapters table up with the outline. Chapters that already hold
- * finished text are kept, so retrying a book that died halfway resumes instead
- * of paying OpenAI a second time for work that was already delivered.
+ * Takes the book for one writing run, named `runId`. The update only matches
+ * if the book is still idle (draft or failed), or still a dead run when
+ * `stale` is set, and still carries the run_id the caller read: two requests
+ * that read the same row at the same moment cannot both start writing (and
+ * both pay for) the same chapters, and a Stop that lands between the read
+ * and the claim wins.
+ */
+export async function claimBookRun(
+  bookId: string,
+  input: {
+    stale: boolean;
+    status: "outlining" | "writing";
+    runId: string;
+    /** run_id as the caller read it; undefined when the column is missing. */
+    seenRunId: string | null | undefined;
+  },
+): Promise<boolean> {
+  const now = new Date();
+  const { data, error } = await withRunId((useRunId) => {
+    let query = admin()
+      .from("books")
+      .update({
+        status: input.status,
+        error: null,
+        updated_at: now.toISOString(),
+        ...(useRunId ? { run_id: input.runId } : {}),
+      })
+      .eq("id", bookId);
+    query = input.stale
+      ? query
+          .in("status", [...RUNNING_STATUSES])
+          .lt("updated_at", new Date(now.getTime() - RUN_STALE_AFTER_MS).toISOString())
+      : query.in("status", ["draft", "failed"]);
+    if (useRunId && input.seenRunId !== undefined) {
+      query = input.seenRunId ? query.eq("run_id", input.seenRunId) : query.is("run_id", null);
+    }
+    return query.select("id");
+  });
+  if (error) throw new Error(error.message);
+  return (data?.length ?? 0) > 0;
+}
+
+/**
+ * Writes to a book only while run `runId` still has it (status outlining or
+ * writing, and its run_id), and bumps updated_at. An empty patch is the
+ * run's heartbeat. False means the run no longer has the book: it was
+ * stopped, taken over or deleted.
+ */
+export async function updateRunningBook(
+  bookId: string,
+  runId: string,
+  patch: Partial<{
+    title: string | null;
+    subtitle: string | null;
+    status: "outlining" | "writing";
+    outline: BookOutline | null;
+  }> = {},
+): Promise<boolean> {
+  const { data, error } = await withRunId((useRunId) => {
+    let query = admin()
+      .from("books")
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq("id", bookId)
+      .in("status", [...RUNNING_STATUSES]);
+    if (useRunId) query = query.eq("run_id", runId);
+    return query.select("id");
+  });
+  if (error) throw new Error(error.message);
+  return (data?.length ?? 0) > 0;
+}
+
+/**
+ * Saves an outline that a stopped run had already paid for, but only on a
+ * book that still has none. The run that has the book now may have drawn up
+ * its own outline and written chapters from it; replacing that outline
+ * would make the next resume throw those chapters away.
+ */
+export async function saveOutlineIfMissing(
+  bookId: string,
+  saved: { title: string | null; subtitle: string | null; outline: BookOutline },
+): Promise<void> {
+  const { error } = await admin()
+    .from("books")
+    .update({ ...saved, updated_at: new Date().toISOString() })
+    .eq("id", bookId)
+    .is("outline", null);
+  if (error) throw new Error(error.message);
+}
+
+/**
+ * Hands a running book back: status draft, no error. With a `failure` code
+ * the book is marked failed instead. Only a running book is touched, so a
+ * book that is already finished, failed or stopped keeps its status. True
+ * when it was running.
+ *
+ * - `runId`: a run handing back its own book (a pause between two calls,
+ *   a reader who left, a failure). Only that run's book is touched.
+ * - Without `runId`: the reader's Stop. `cancel` names the request the page
+ *   is giving up on. If that request has not taken the book yet, the book
+ *   is marked so it never will (it may still be on its way: auth and two
+ *   reads stand between a request and its claim). If it has, only that run
+ *   is stopped, never one another tab started. Without `cancel` (Continue
+ *   here), whatever run has the book is stopped.
+ */
+export async function stopBookRun(
+  bookId: string,
+  options: { runId?: string; failure?: string; cancel?: string } = {},
+): Promise<boolean> {
+  const { runId, failure, cancel } = options;
+
+  // The mark first: a request that claims after it fails, one that claimed before is stopped below.
+  if (!runId && cancel && runIdColumn) {
+    const { error } = await admin()
+      .from("books")
+      .update({ run_id: cancelMark(cancel) })
+      .eq("id", bookId)
+      .in("status", ["draft", "failed"]);
+    // A missing column is found and remembered by the stop just below.
+    if (error && !runIdMissing(error)) throw new Error(error.message);
+  }
+
+  const owner = runId ?? cancel;
+  const { data, error } = await withRunId((useRunId) => {
+    let query = admin()
+      .from("books")
+      .update({
+        status: failure ? "failed" : "draft",
+        error: failure ?? null,
+        updated_at: new Date().toISOString(),
+        ...(useRunId ? { run_id: null } : {}),
+      })
+      .eq("id", bookId)
+      .in("status", [...RUNNING_STATUSES]);
+    if (useRunId && owner) query = query.eq("run_id", owner);
+    return query.select("id");
+  });
+  if (error) throw new Error(error.message);
+  return (data?.length ?? 0) > 0;
+}
+
+/**
+ * Takes one chapter for writing. Only a pending chapter can be taken, so if
+ * two runs ever reach the same chapter, one of them writes it and the other
+ * stops, instead of both buying it from OpenAI.
+ */
+export async function claimChapter(chapterId: string): Promise<boolean> {
+  const { data, error } = await admin()
+    .from("chapters")
+    .update({ status: "writing", body: "", updated_at: new Date().toISOString() })
+    .eq("id", chapterId)
+    .eq("status", "pending")
+    .select("id");
+  if (error) throw new Error(error.message);
+  return (data?.length ?? 0) > 0;
+}
+
+/** The heartbeat of the chapter a run is writing (see RUN_HEARTBEAT_MS). */
+export async function touchChapter(chapterId: string): Promise<void> {
+  const { error } = await admin()
+    .from("chapters")
+    .update({ updated_at: new Date().toISOString() })
+    .eq("id", chapterId)
+    .eq("status", "writing");
+  if (error) throw new Error(error.message);
+}
+
+/**
+ * Puts a chapter the run was writing back to pending, with no text: half a
+ * chapter is not finished work, and a chapter left "writing" would keep the
+ * book looking busy for a minute.
+ */
+export async function releaseChapter(chapterId: string): Promise<void> {
+  const { error } = await admin()
+    .from("chapters")
+    .update({ status: "pending", body: "", updated_at: new Date().toISOString() })
+    .eq("id", chapterId)
+    .eq("status", "writing");
+  if (error) throw new Error(error.message);
+}
+
+/**
+ * True when the chapter rows still describe this outline, position by
+ * position. A book whose outline no longer matches its chapters is a new
+ * book: its old chapters are about to be replaced, not resumed.
+ */
+export function chaptersMatchOutline(
+  chapters: Pick<ChapterRow, "position" | "title">[],
+  outline: BookOutline | null | undefined,
+): boolean {
+  if (!outline || !Array.isArray(outline.chapters)) return false;
+  return (
+    chapters.length === outline.chapters.length &&
+    chapters.every(
+      (chapter, index) =>
+        chapter.position === index && chapter.title === outline.chapters[index].title,
+    )
+  );
+}
+
+/**
+ * Lines the chapters table up with the outline. Finished chapters are kept,
+ * so retrying a book that died halfway resumes instead of paying OpenAI a
+ * second time for work that was already delivered. A finished chapter stays
+ * finished even when the author has emptied it in the studio: Scribe writes
+ * each chapter once, and emptying chapters then resuming must not turn into
+ * free rewrites with no hourly limit (rewriting is a Pro tool of its own).
  */
 export async function syncOutlineChapters(
   bookId: string,
@@ -219,9 +509,7 @@ export async function syncOutlineChapters(
     );
 
   if (samePlan) {
-    const unfinished = existing.filter(
-      (chapter) => chapter.status !== "ready" || !chapter.body.trim(),
-    );
+    const unfinished = existing.filter((chapter) => chapter.status !== "ready");
     const unfinishedIds = new Set(unfinished.map((chapter) => chapter.id));
 
     for (const chapter of unfinished) {
@@ -352,7 +640,15 @@ export type UserBookStats = {
 };
 
 export async function getUserBookStats(userId: string): Promise<UserBookStats> {
-  const books = await listBooksForUser(userId, 200);
+  // Two columns are enough to count; `select *` dragged every outline and
+  // cover list across the wire on each dashboard visit.
+  const { data: bookRows, error: booksError } = await admin()
+    .from("books")
+    .select("id, status")
+    .eq("user_id", userId)
+    .limit(200);
+  if (booksError) throw new Error(booksError.message);
+  const books = (bookRows ?? []) as Pick<BookRow, "id" | "status">[];
   if (books.length === 0) {
     return {
       totalBooks: 0,

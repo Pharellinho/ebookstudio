@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Loader2, Sparkles, TriangleAlert } from "lucide-react";
 import { COVER_AUTHOR_MAX, COVER_RUN_CAP, COVERS_PER_RUN, coverTitleStale } from "@/lib/cover-rules";
 import { cn } from "@/lib/cn";
+import { COVER_RUN_CREDITS } from "@/lib/billing/plans";
 
 export type CoverCandidateView = {
   path: string;
@@ -22,7 +23,46 @@ export type CoverState = {
   chosen: string | null;
   runs: number;
   author: string;
+  /** Draws the server is still working on, started before this page was opened.
+      Left out, the tab asks the server itself when it opens. */
+  drawing?: CoverDrawing;
 };
+
+type CoverDrawing = { welcome: boolean; run: boolean };
+
+/** What GET /api/books/[id]/cover answers. */
+type CoverReply = { candidates?: CoverCandidateView[]; chosen?: string | null; runs?: number; drawing?: CoverDrawing };
+
+function fetchCovers(bookId: string): Promise<CoverReply | null> {
+  return fetch(`/api/books/${bookId}/cover`, { cache: "no-store" })
+    .then((res) => (res.ok ? (res.json() as Promise<CoverReply>) : null))
+    .catch(() => null);
+}
+
+/**
+ * The server's covers folded into what the tab shows. Every answer signs
+ * each cover again, and a new signature is a new URL: taken every time, it
+ * would make the browser download every cover again on each poll, the
+ * chosen one at full size. So the covers are only replaced when the set
+ * changes (a new cover landed) or one that had no URL now has one.
+ */
+function mergeReply(prev: CoverState, reply: CoverReply): CoverState {
+  const next = reply.candidates;
+  const changed =
+    next != null &&
+    (next.length !== prev.candidates.length ||
+      next.some((item, i) => item.path !== prev.candidates[i].path || (item.url != null && prev.candidates[i].url == null)));
+  const candidates = changed ? next : prev.candidates;
+  const runs = typeof reply.runs === "number" ? reply.runs : prev.runs;
+  const chosen = prev.chosen ?? reply.chosen ?? null;
+  if (candidates === prev.candidates && runs === prev.runs && chosen === prev.chosen) return prev;
+  return { ...prev, candidates, runs, chosen };
+}
+
+/* While something is drawing, the tab asks the server for the covers this
+   often, and gives up after a while: a draw is cut off well before then. */
+const POLL_MS = 5_000;
+const POLL_MAX_MS = 6 * 60 * 1000;
 
 function friendlyError(status: number | null, code?: string): string {
   if (status === 429 && code === "cover_cap") return `This book has used all ${COVER_RUN_CAP} cover runs.`;
@@ -30,8 +70,10 @@ function friendlyError(status: number | null, code?: string): string {
   if (status === 400 && code === "invalid_author") return "Add the author name first: it is drawn on the cover.";
   if (status === 503 && code === "cover_columns_missing") return "Covers can't be stored yet — the database is missing the cover columns (migration 0011).";
   if (status === 503) return "The image model is unavailable right now.";
-  if (status === 502) return "The image model could not draw these. That run still counts; try again in a moment.";
-  if (status === null) return "Could not reach the server. Check your connection.";
+  if (status === 402 && code === "upgrade_required") return "New cover runs come with Pro. Your book keeps the cover it already has.";
+  if (status === 402 && code === "insufficient_credits") return `A cover run uses ${COVER_RUN_CREDITS} credits, and your balance is too low. Move up a tier or wait for your renewal.`;
+  if (status === 502) return "The image model could not draw these. Your credits were given back; the run still counts toward this book's limit.";
+  if (status === null) return "Could not reach the server. If the run had started, its covers will appear here on their own.";
   return "Could not generate the covers. Try again in a moment.";
 }
 
@@ -66,8 +108,61 @@ export function CoverStudio({
 }) {
   const [state, setState] = useState<CoverState>(initial);
   const [generating, setGenerating] = useState(false);
+  const [drawing, setDrawing] = useState<CoverDrawing>(initial.drawing ?? { welcome: false, run: false });
+  /* False until the tab knows whether something is drawing: a page that
+     did not say (the coloring book's) is asked about once, on opening. */
+  const [checked, setChecked] = useState(initial.drawing !== undefined);
   const [choosing, setChoosing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  /* A run started before this page was opened (a reload, a trip to the
+     preview) is still drawing: its covers are coming, and a second paid run
+     now would only be a mistake. */
+  const busy = generating || drawing.run;
+  const waiting = drawing.welcome || drawing.run;
+  const canGenerate = !busy && checked;
+
+  useEffect(() => {
+    if (checked) return;
+    let stopped = false;
+    void fetchCovers(bookId).then((json) => {
+      if (stopped) return;
+      if (json) setState((prev) => mergeReply(prev, json));
+      if (json?.drawing) setDrawing(json.drawing);
+      // No answer: carry on as before; the server still refuses a second run.
+      setChecked(true);
+    });
+    return () => {
+      stopped = true;
+    };
+  }, [bookId, checked]);
+
+  /* The server keeps drawing after the page that asked has gone, and never
+     calls back: ask it for the covers until the draw is done. */
+  useEffect(() => {
+    if (generating || !waiting) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const started = Date.now();
+    const tick = async () => {
+      const json = await fetchCovers(bookId);
+      if (stopped) return;
+      if (json) setState((prev) => mergeReply(prev, json));
+      if (json?.drawing) setDrawing(json.drawing);
+      // No answer: keep asking. An answer saying nothing is drawing: done.
+      if (json?.drawing && !json.drawing.welcome && !json.drawing.run) return;
+      if (Date.now() - started > POLL_MAX_MS) {
+        setDrawing({ welcome: false, run: false });
+        return;
+      }
+      timer = window.setTimeout(() => void tick(), POLL_MS);
+    };
+    timer = window.setTimeout(() => void tick(), POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [bookId, generating, waiting]);
 
   const remaining = Math.max(0, COVER_RUN_CAP - state.runs);
   const chosen = state.candidates.find((c) => c.path === state.chosen) ?? null;
@@ -81,7 +176,7 @@ export function CoverStudio({
   const stale = chosen ? coverTitleStale(chosen, title) : false;
 
   async function generate() {
-    if (generating || remaining === 0) return;
+    if (!canGenerate || remaining === 0) return;
     if (!state.author.trim()) {
       setError("Add the author name first: it is drawn on the cover.");
       return;
@@ -109,13 +204,27 @@ export function CoverStudio({
       const runs = json.runs;
       setState((prev) => ({ ...prev, runs }));
     }
-    if (status !== 200 || !json?.candidates) {
-      setError(friendlyError(status, json?.error));
+    if (status === 409 && json?.error === "cover_drawing") {
+      // Another run of this book is drawing: wait for its covers instead.
+      setDrawing((prev) => ({ ...prev, run: true }));
       return;
     }
+    if (status !== 200 || !json?.candidates) {
+      setError(friendlyError(status, json?.error));
+      /* No real answer (the connection dropped, or the platform answered for
+         a server that did not): the run may well be drawing or done. Ask
+         the server instead of guessing; it says when nothing is drawing. */
+      if (status === null || (status >= 500 && !json?.error)) {
+        setDrawing((prev) => ({ ...prev, run: true }));
+      }
+      return;
+    }
+    setDrawing((prev) => ({ ...prev, run: false }));
     const candidates = json.candidates;
-    setState((prev) => ({ ...prev, candidates }));
-    if (json.partial) setError("One of the three covers could not be drawn; here are the others.");
+    // The server picks the first new cover when the book had none: follow it.
+    const chosen = json.chosen ?? null;
+    setState((prev) => ({ ...prev, candidates, chosen: prev.chosen ?? chosen }));
+    if (json.partial) setError("Not every cover in this run could be drawn; here are the others.");
   }
 
   async function choose(path: string) {
@@ -170,7 +279,7 @@ export function CoverStudio({
                 <button
                   type="button"
                   onClick={() => void generate()}
-                  disabled={generating || remaining === 0}
+                  disabled={!canGenerate || remaining === 0}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <Sparkles className="size-3.5" aria-hidden="true" />
@@ -179,6 +288,17 @@ export function CoverStudio({
               </div>
             ) : null}
           </figure>
+        ) : drawing.welcome ? (
+          <div
+            role="status"
+            className="mx-auto flex aspect-[2/3] max-w-[24rem] flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-surface p-6 text-center"
+          >
+            <Loader2 className="size-5 animate-spin text-muted-foreground" aria-hidden="true" />
+            <p className="mt-3 font-display text-base font-semibold">Your free cover is on its way</p>
+            <p className="mt-2 text-sm text-muted-foreground">
+              It is still being drawn and appears here on its own, usually within a minute or two.
+            </p>
+          </div>
         ) : (
           <div className="mx-auto flex aspect-[2/3] max-w-[24rem] flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-surface p-6 text-center">
             <p className="font-display text-base font-semibold">No cover yet</p>
@@ -188,9 +308,13 @@ export function CoverStudio({
           </div>
         )}
 
-        {generating ? (
+        {busy ? (
           <div role="status" className="mt-8">
-            <p className="text-center text-xs text-muted-foreground">Drawing three covers…</p>
+            <p className="text-center text-xs text-muted-foreground">
+              {generating
+                ? "Drawing three covers…"
+                : "A run you started earlier is still drawing. Its covers appear here on their own."}
+            </p>
             <div className="mt-3 grid grid-cols-3 gap-3">
               {Array.from({ length: COVERS_PER_RUN }).map((_, i) => (
                 <div key={i} className="aspect-[2/3] animate-pulse rounded-lg bg-muted" />
@@ -199,7 +323,7 @@ export function CoverStudio({
           </div>
         ) : null}
 
-        {!generating && latest.length > 0 ? (
+        {!busy && latest.length > 0 ? (
           <CandidateGrid
             title="Latest run — pick one"
             items={latest}
@@ -208,7 +332,7 @@ export function CoverStudio({
             onChoose={choose}
           />
         ) : null}
-        {!generating && others.length > 0 ? (
+        {!busy && others.length > 0 ? (
           <CandidateGrid
             title="Other covers"
             items={others}
@@ -238,18 +362,18 @@ export function CoverStudio({
           <button
             type="button"
             onClick={() => void generate()}
-            disabled={generating || remaining === 0}
+            disabled={!canGenerate || remaining === 0}
             className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {generating ? (
+            {busy ? (
               <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
             ) : (
               <Sparkles className="size-3.5" aria-hidden="true" />
             )}
-            Generate {COVERS_PER_RUN} covers
+            Generate {COVERS_PER_RUN} covers · {COVER_RUN_CREDITS} credits
           </button>
           <span className="text-xs tabular-nums text-muted-foreground">
-            {remaining} of {COVER_RUN_CAP} runs left
+            {remaining} of {COVER_RUN_CAP} runs left · Pro
           </span>
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">

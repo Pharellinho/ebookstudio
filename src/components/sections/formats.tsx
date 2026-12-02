@@ -7,7 +7,7 @@ export function Formats() {
   return (
     <Section
       id="formats"
-      eyebrow="Six formats"
+      eyebrow="Seven formats"
       title="Pick the book your audience actually wants"
       description="Every format has its own structure, length and chapter logic. You pick one, the studio adapts the whole pipeline."
       className="border-y border-border bg-surface"

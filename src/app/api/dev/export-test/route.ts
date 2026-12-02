@@ -1,9 +1,9 @@
 // TEMPORARY dev bench for the export: writes a book's DOCX to disk and can
-// serve a local file back, so the result can be opened and looked at.
-// Dev only: answers 404 in production. Delete after tuning.
-import { readFile, writeFile } from "fs/promises";
+// serve the result back, so it can be opened and looked at.
+// Dev only and signed in only (see ../guard.ts). Delete after tuning.
+import { readFile, realpath, writeFile } from "fs/promises";
 import { NextResponse } from "next/server";
-import { auth } from "@clerk/nextjs/server";
+import { devGate, safeFileName, tempPath } from "../guard";
 import { getBookForUser, listChapters } from "@/lib/books";
 import { resolveTheme, themesForFormat, designForFormat } from "@/lib/book-design";
 import { bookDocumentFrom, chapterBlocks, loadCover } from "@/lib/export/document";
@@ -49,31 +49,41 @@ import { renderCoverWrap } from "@/lib/export/cover-wrap";
 
 export const maxDuration = 60;
 
+/* What ?serve may hand back: the files this bench writes, nothing else. */
+const SERVABLE = /\.(?:pdf|html|docx|epub|zip)$/i;
+
 export async function GET(request: Request) {
-  if (process.env.NODE_ENV === "production") {
-    return NextResponse.json({ error: "not_found" }, { status: 404 });
-  }
+  // Signed in, and in `next dev` only, before anything touches the disk.
+  const gate = await devGate();
+  if (gate instanceof NextResponse) return gate;
+  const { userId } = gate;
   const url = new URL(request.url);
 
-  // ?serve=/abs/path.pdf — hands a local file back, for the browser panel.
+  // ?serve=/tmp/path.pdf — hands one of this bench's files back, for the
+  // browser panel. Only from the temp folders, and only export file types:
+  // it used to read any path on the Mac, .env.local included.
   const serve = url.searchParams.get("serve");
   if (serve) {
-    const bytes = await readFile(serve);
-    const type = serve.endsWith(".pdf")
+    const real = await realpath(serve).catch(() => null);
+    const allowed = real && SERVABLE.test(real) ? tempPath(real, "/tmp") : null;
+    if (!allowed) return NextResponse.json({ error: "not_servable" }, { status: 400 });
+    const bytes = await readFile(allowed);
+    const type = allowed.endsWith(".pdf")
       ? "application/pdf"
-      : serve.endsWith(".html")
+      : allowed.endsWith(".html")
         ? "text/html; charset=utf-8"
         : "application/octet-stream";
     return new Response(new Uint8Array(bytes), { headers: { "Content-Type": type, "Content-Disposition": "inline" } });
   }
 
-  const { userId } = await auth();
-  if (!userId) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-
   const id = url.searchParams.get("id");
-  const out = url.searchParams.get("out") ?? "/tmp";
+  // Writes stay in the temp folders, whatever ?out= says.
+  const out = tempPath(url.searchParams.get("out"), "/tmp");
+  if (!out) return NextResponse.json({ error: "out must be inside /tmp" }, { status: 400 });
   // ?format=how-to-guide&theme=moss — try another identity on the same text.
-  const formatSlug = url.searchParams.get("format");
+  // Reduced to a plain slug: it also ends up in the written file's name.
+  const formatParam = url.searchParams.get("format");
+  const formatSlug = formatParam ? safeFileName(formatParam, "format") : null;
   const themeId = url.searchParams.get("theme");
   if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
 

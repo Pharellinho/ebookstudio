@@ -11,7 +11,7 @@ const steps = [
     index: "01",
     label: "Step one",
     title: "Describe the book",
-    body: "Tell the studio what the book is about and who it is for. You get a title and an outline you can edit before a chapter is written.",
+    body: "Tell the studio what the book is about and who it is for. You pick a title, or write your own, and review the outline before a chapter is written.",
     Mockup: BriefMockup,
   },
   {

@@ -11,7 +11,9 @@ import { Reveal } from "@/components/ui/reveal";
 import { site } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: `${site.name}: ${site.tagline} (AI ebook generator)`,
+  // Absolute: the root layout's "%s | EbookStudio" template would otherwise
+  // add the brand a second time to a title that already starts with it.
+  title: { absolute: `${site.name}: ${site.tagline} (AI ebook generator)` },
   description: site.description,
   alternates: { canonical: "/" },
 };

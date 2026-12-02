@@ -1,8 +1,9 @@
 // TEMPORARY dev bench for coloring pages: draws one page from a scene line
 // and writes the raw and the cleaned picture to disk, with timing and token
-// usage. Dev only: answers 404 in production. Delete after tuning.
+// usage. Dev only and signed in only (see ../guard.ts). Delete after tuning.
 import { mkdir, writeFile } from "fs/promises";
 import { NextResponse } from "next/server";
+import { devGate, safeFileName, tempPath } from "../guard";
 import { getOpenAI } from "@/lib/generation/openai";
 import { PAGE_IMAGE_SIZE, cleanLineArt, coloringPagePrompt } from "@/lib/generation/coloring-art";
 import { parseColoringSettings } from "@/lib/coloring";
@@ -10,12 +11,14 @@ import { parseColoringSettings } from "@/lib/coloring";
 export const maxDuration = 300;
 
 export async function GET(request: Request) {
-  if (process.env.NODE_ENV === "production") {
-    return NextResponse.json({ error: "not_found" }, { status: 404 });
-  }
+  // Signed in, and in `next dev` only: each call spends OpenAI money.
+  const gate = await devGate();
+  if (gate instanceof NextResponse) return gate;
   const url = new URL(request.url);
-  const out = url.searchParams.get("out") ?? "/tmp/coloring-test";
-  const name = url.searchParams.get("name") ?? "page";
+  // Writes stay in the temp folders, whatever ?out= and ?name= say.
+  const out = tempPath(url.searchParams.get("out"), "/tmp/coloring-test");
+  if (!out) return NextResponse.json({ error: "out must be inside /tmp" }, { status: 400 });
+  const name = safeFileName(url.searchParams.get("name"), "page");
   const settings = parseColoringSettings({
     kind: "coloring",
     theme: url.searchParams.get("theme") ?? "farm animals",

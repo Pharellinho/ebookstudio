@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import type { BookDesign, BookTheme } from "@/lib/book-design";
 import { useBookLayout, type ChapterSource } from "@/components/book/book-layout";
 import { Sheet } from "@/components/book/book-reader";
-import { SHEET } from "@/components/book/book-sheets";
+import { PrintInterior, SHEET } from "@/components/book/book-sheets";
 
 /* A 6 × 9 inch page is 576 × 864 CSS pixels; the sheets are laid out at
    460 × 690 and scaled up as a whole, exactly like in the reader. */
@@ -23,6 +23,12 @@ export type PrintVariant = "digital" | "print";
  * reader, so the file is the Preview page for page. When the layout is
  * measured, the fonts are in and the cover has decoded, the page marks
  * <html data-print-ready="1"> and the browser prints.
+ *
+ * The "print" variant is the KDP paperback interior, a no-bleed PDF: the
+ * sheets learn it through PrintInterior and drop everything that would
+ * reach the trim (paper tint, full-bleed opener bands). Those bands are
+ * redrawn inside the margins at the same height, so both variants still
+ * paginate alike.
  */
 export function PrintBook({
   variant = "digital",
@@ -76,7 +82,7 @@ export function PrintBook({
   }, [layout]);
 
   return (
-    <>
+    <PrintInterior value={variant === "print"}>
       <style>{`
         @page { size: ${PAGE_PX.width}px ${PAGE_PX.height}px; margin: 0; }
         html, body { margin: 0; padding: 0; background: #ffffff; }
@@ -119,6 +125,6 @@ export function PrintBook({
       ) : (
         <p style={{ padding: 24, fontFamily: "sans-serif", color: "#666" }}>Laying out the book…</p>
       )}
-    </>
+    </PrintInterior>
   );
 }

@@ -53,7 +53,13 @@ function folderName(title: string): string {
   return title.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "Book";
 }
 
-function readMe(doc: BookDocument, coverName: string | null, interiorPages: number, hasInterior: boolean): string {
+function readMe(
+  doc: BookDocument,
+  coverName: string | null,
+  interiorPages: number,
+  hasInterior: boolean,
+  hasPrintCover: boolean,
+): string {
   const cover = coverName ?? "cover.jpg";
   const lines = [
     `${doc.meta.title}${doc.meta.subtitle ? ` — ${doc.meta.subtitle}` : ""}`,
@@ -67,7 +73,7 @@ function readMe(doc: BookDocument, coverName: string | null, interiorPages: numb
     hasInterior
       ? `  paperback-interior.pdf  Upload as the manuscript of the paperback (6 x 9 in, ${interiorPages} pages, fonts embedded, gutter included). KDP builds the wrap-around print cover from ${cover} with its Cover Creator.`
       : `  (no paperback interior)  KDP prints books of ${KDP_MIN_INTERIOR_PAGES} pages or more; this one has ${interiorPages}. Add chapters and export again for a paperback.`,
-    hasInterior && coverName
+    hasPrintCover
       ? "  paperback-cover.pdf     The full print cover: back, spine and front, with bleed, sized by KDP's own calculator for this page count on white paper. Upload it as the paperback's cover."
       : "",
     coverName ? `  ${cover.padEnd(23)} Upload as the eBook cover.` : "  (no cover yet)          Generate one in the studio's Cover tab.",
@@ -95,7 +101,16 @@ export async function renderPack(input: {
   document: BookDocument;
   book: BookRow;
   userId: string;
-}): Promise<{ file: Buffer; pages: number; files: string[] }> {
+}): Promise<{
+  file: Buffer;
+  /** Pages of the digital PDF, cover included. */
+  pages: number;
+  /** Pages of the paperback interior as printed, whether or not it made the pack. */
+  interiorPages: number;
+  /** Whether the pack holds the KDP paperback interior (24 pages or more). */
+  paperback: boolean;
+  files: string[];
+}> {
   const { document: doc, book } = input;
   const { design, theme } = resolveTheme(book.format_slug, book.theme, book.id);
 
@@ -112,18 +127,25 @@ export async function renderPack(input: {
   const hasInterior = Boolean(print) && interiorPages >= KDP_MIN_INTERIOR_PAGES;
 
   const coverName = doc.cover ? (doc.cover.type === "png" ? "cover.png" : "cover.jpg") : null;
-  /* The paperback's wrap, sized by KDP's arithmetic for this interior. */
-  const printCover =
-    hasInterior && doc.cover && print
-      ? await renderCoverWrap({
-          front: doc.cover,
-          title: doc.meta.title,
-          subtitle: doc.meta.subtitle,
-          author: doc.meta.author,
-          description: [],
-          dimensions: kdpCoverDimensions({ pageCount: print.pages, trimWidth: 6, trimHeight: 9, paper: "white" }),
-        })
-      : null;
+  /* The paperback's wrap, sized by KDP's arithmetic for this interior. It
+     is a bonus on top of the files the stores need: if it cannot be drawn,
+     the pack ships without it (the READ-ME then does not mention it) rather
+     than failing whole. */
+  let printCover: Buffer | null = null;
+  if (hasInterior && doc.cover && print) {
+    try {
+      printCover = await renderCoverWrap({
+        front: doc.cover,
+        title: doc.meta.title,
+        subtitle: doc.meta.subtitle,
+        author: doc.meta.author,
+        description: [],
+        dimensions: kdpCoverDimensions({ pageCount: print.pages, trimWidth: 6, trimHeight: 9, paper: "white" }),
+      });
+    } catch (error) {
+      console.error("print cover failed, pack ships without it", error);
+    }
+  }
   const root = folderName(doc.meta.title);
   const zip = new JSZip();
   const files: string[] = [];
@@ -135,7 +157,7 @@ export async function renderPack(input: {
     if (doc.cover && coverName) put(`${folder}/${coverName}`, doc.cover.data);
   };
 
-  put("READ-ME.txt", readMe(doc, coverName, interiorPages, hasInterior));
+  put("READ-ME.txt", readMe(doc, coverName, interiorPages, hasInterior, printCover !== null));
 
   put("Amazon KDP/ebook-manuscript.epub", epub);
   if (hasInterior && print) put("Amazon KDP/paperback-interior.pdf", print.file);
@@ -162,5 +184,5 @@ export async function renderPack(input: {
   put("Editable/book.docx", docx);
 
   const file = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
-  return { file, pages: digital.pages, files };
+  return { file, pages: digital.pages, interiorPages, paperback: hasInterior, files };
 }

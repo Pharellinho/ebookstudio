@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   BookOpen,
   LayoutDashboard,
+  LogOut,
   MessageSquare,
   Palette,
   PenTool,
@@ -12,7 +13,7 @@ import {
   UserRound,
   Zap,
 } from "lucide-react";
-import { UserButton } from "@clerk/nextjs";
+import { SignOutButton, UserButton } from "@clerk/nextjs";
 import { Logo } from "@/components/logo";
 import { PLAN_NAMES, type PlanId } from "@/lib/billing/plans";
 
@@ -43,10 +44,13 @@ export function AppSidebar({
   displayName,
   email,
   plan,
+  credits = 0,
 }: {
   displayName: string | null;
   email: string | null;
   plan: PlanId;
+  /** Credits left this cycle (Pro). */
+  credits?: number;
 }) {
   const pathname = usePathname();
   const paid = plan !== "free";
@@ -70,8 +74,8 @@ export function AppSidebar({
             {PLAN_NAMES[plan]}
           </p>
           <div className="mt-4 flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1 rounded-full bg-black/10 px-2.5 py-1 text-[10px] font-bold uppercase">
-              {paid ? "Exports open" : "Free plan"}
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/10 px-2.5 py-1 text-[10px] font-bold uppercase tabular-nums">
+              {paid ? `${credits.toLocaleString("en-US")} credits` : "Free plan"}
             </span>
             {paid ? (
               <Link
@@ -82,7 +86,7 @@ export function AppSidebar({
               </Link>
             ) : (
               <Link
-                href="/upgrade?plan=studio"
+                href="/upgrade?credits=300"
                 prefetch={false}
                 className="text-[11px] font-bold underline-offset-2 hover:underline"
               >
@@ -154,8 +158,23 @@ export function AppSidebar({
           <MessageSquare className="size-4" aria-hidden="true" />
           Feedback
         </a>
+        {/* The studio is the whole app for a signed-in user, so leaving it
+            needs a visible way out, not one buried in the avatar menu. */}
+        <SignOutButton>
+          <button
+            type="button"
+            className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <LogOut className="size-4" aria-hidden="true" />
+            Log out
+          </button>
+        </SignOutButton>
         <div className="flex items-center gap-3 rounded-xl px-2 py-2">
           <UserButton
+            /* Account settings open on /account, not in Clerk's modal: that
+               page hides "Delete account" while a Pro plan still renews. */
+            userProfileMode="navigation"
+            userProfileUrl="/account"
             appearance={{
               elements: {
                 avatarBox: "size-9 rounded-full",

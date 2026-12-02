@@ -19,6 +19,27 @@ import { MarkdownBody } from "@/components/app/markdown-body";
 
 type Step = "idea" | "format" | "titles" | "outline" | "writing" | "done";
 
+/* An unfinished book loaded from the database (see /create?resume=…). The
+   flow opens on the writing screen, stopped, with the finished chapters in
+   place; "Resume writing" continues the same book on the server. */
+export type ResumeBook = {
+  id: string;
+  status: string;
+  /** Still being written somewhere else (another tab, or a run that has not
+   *  yet noticed it was left): not "paused". */
+  running: boolean;
+  /** The book already has a cover: it is shown, and no welcome cover is asked for. */
+  hasCover: boolean;
+  coverUrl: string | null;
+  idea: string;
+  formatSlug: string;
+  formatName: string;
+  title: string;
+  subtitle: string;
+  outline: { title: string; summary: string }[];
+  chapters: { position: number; title: string; body: string; done: boolean }[];
+};
+
 type TitleOption = { title: string; blurb: string };
 type OutlineChapter = { title: string; summary: string };
 
@@ -31,12 +52,45 @@ type LiveChapter = {
 
 /* The welcome cover has its own little life, separate from the chapters:
    it starts with them, and whether it arrives or fails changes nothing
-   about the writing. */
-type CoverStatus = "idle" | "drawing" | "ready" | "failed";
+   about the writing. "elsewhere": an earlier visit's request is still
+   drawing it, so this page does not draw a second one. */
+type CoverStatus = "idle" | "drawing" | "ready" | "failed" | "elsewhere";
 
 /* Once the last chapter is in, wait this long at most for a cover still
    being drawn before opening the studio anyway. */
 const COVER_GRACE_MS = 90_000;
+
+/* A run that was just stopped lets go of its chapter within one server
+   heartbeat, and a run the platform cut off frees the book within a minute.
+   Resuming in that window is answered "still being written": the page asks
+   again every few seconds for this long instead of sending the reader away. */
+const RESTART_WAIT_MS = 80_000;
+const RESTART_POLL_MS = 4_000;
+
+/* While a run this page is not reading is going on (another tab, the page
+   before a reload, or this page's own run after its connection dropped),
+   the book is looked at this often: its saved chapters show up here, and
+   the page knows when the run has let go of it. */
+const WATCH_POLL_MS = 5_000;
+/* A run whose connection dropped is followed for this long at most: one
+   call can write for up to five minutes, and a dead run frees the book
+   within a minute after that. */
+const RECONNECT_WAIT_MS = 6 * 60_000;
+
+/* Where a book the reader is not writing here went: still being written
+   somewhere else, or stopped from somewhere else. */
+type Elsewhere = "running" | "stopped";
+
+/* A writing request this page sent: the book, and the page's own id for
+   the request, which is how the server knows which run Stop is about. */
+type LiveRun = { id: string; attempt: string };
+
+/* What the server has saved of a book, read while another run writes it. */
+type SavedBook = {
+  status: string;
+  running: boolean;
+  chapters: { position: number; title: string; body: string; status: string }[];
+};
 
 const EXAMPLES = [
   "A step-by-step guide to growing your first vegetable garden",
@@ -49,7 +103,12 @@ const ERROR_TEXT: Record<string, string> = {
   openai_not_configured:
     "Scribe's writing model isn't connected on this server yet. This is a setup issue on our side, not something you did.",
   rate_limited: "You've hit the hourly limit. Give it an hour and try again.",
-  already_generating: "This book is still being written. Wait for it to finish, or stop it first.",
+  already_generating:
+    "Scribe is still writing this book. Its chapters show up here as they are saved, or press Continue here to take it over.",
+  call_too_short:
+    "Scribe's server isn't giving a chapter enough time to be written. This is a setup issue on our side, not something you did.",
+  already_written: "This book is already finished. Opening the studio…",
+  not_an_ebook: "Coloring books are made in the coloring studio, not here.",
   not_found: "This book could not be found. It may have been deleted.",
   unauthorized: "Your session has expired. Sign in again to continue.",
   forbidden: "This request was blocked. Reload the page and try again.",
@@ -57,58 +116,252 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_idea: "Tell Scribe a bit more — at least a sentence, and no more than 1200 characters.",
   invalid_format: "That format is not available. Pick another one.",
   invalid_outline: "The outline could not be read. Go back a step and try again.",
-  upgrade_required: "The free plan holds one book. Upgrade to write the next one.",
+  invalid_title: "That title can't be used. Pick another one, or shorten it.",
+  invalid_author: "The author name is too long. Shorten it and try again.",
+  email_required: "Your account needs an email address before Scribe can write a book.",
+  profile_unavailable: "Your account isn't fully set up yet. Reload the page and try again.",
+  create_failed: "Your book couldn't be created, and nothing was charged. Try again in a moment.",
+  creating: "Your book is still being set up. Wait a few seconds and press the button again.",
+  retry_same: "Something went wrong on our side. Press the button again: you will not be charged twice.",
+  suggest_failed: "Scribe couldn't come up with that just now. Try again in a moment.",
+  upgrade_required: "Your free book has been used. Pro opens the next ones.",
+  insufficient_credits: "You don't have enough credits for this book. Move up a tier, or wait for your renewal.",
+  ai_unavailable:
+    "Scribe's writing model is busy or out of reach right now. Every finished chapter is saved: try again in a few minutes.",
+  ai_slow:
+    "Scribe's writing model is very slow right now, so the next chapter could not be finished. Every finished chapter is saved: try again in a few minutes.",
+  generation_failed:
+    "Scribe couldn't finish this book. Every finished chapter is saved: press the button below to try again.",
+  server_unavailable: "Scribe couldn't be reached just now. Try again in a moment.",
+  network: "Your connection seems to be down. Check it, then try again.",
+  connection_lost:
+    "The connection to Scribe dropped and didn't come back. Every finished chapter is saved: press Resume writing to pick up where it stopped.",
 };
 
 function friendlyError(raw: unknown): string {
+  // fetch() itself failed: offline, or the connection was reset.
+  if (raw instanceof TypeError) return ERROR_TEXT.network;
   const code = raw instanceof Error ? raw.message : typeof raw === "string" ? raw : "";
   if (ERROR_TEXT[code]) return ERROR_TEXT[code];
-  // A code we do not know (snake_case, no spaces) must not reach the screen raw.
-  if (/^[a-z0-9_]+$/.test(code)) return "Something went wrong on our side. Try again in a moment.";
-  return code || "Something went wrong. Try again in a moment.";
+  /* Anything else is not a sentence written for readers: an unknown code, a
+     provider's message, or a parser's ("Unexpected token '<'"). It never
+     reaches the screen. */
+  return "Something went wrong on our side. Try again in a moment.";
 }
 
-export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
+/* The body of a reply, or {} when it is not our JSON: a platform error page
+   or a timeout must not surface as a parse error. */
+async function readReply<T extends object>(res: Response): Promise<Partial<T> & { error?: unknown }> {
+  const json = (await res.json().catch(() => null)) as (Partial<T> & { error?: unknown }) | null;
+  return json && typeof json === "object" ? json : {};
+}
+
+/* The code a failed reply stands for: the route's own, or one read from the
+   status when the reply was not ours (an expired session, a platform page). */
+function failureCode(res: Response, json: { error?: unknown }): string {
+  if (typeof json.error === "string" && json.error) return json.error;
+  if (res.status === 401) return "unauthorized";
+  if (res.status === 404) return "not_found";
+  if (res.status === 429) return "rate_limited";
+  return "server_unavailable";
+}
+
+/* A fresh id: one per book creation, and one per writing request. */
+function newRequestId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/* Tells the server to stop writing a book. The page's closed connection
+   alone does not reliably reach a running function on the platform.
+   keepalive lets the request leave even while the page is going away.
+   With `attempt`, only the run this page started is stopped (and if it
+   has not started yet, it never will); without it, whatever run has the
+   book is stopped (Continue here). */
+function requestServerStop(id: string, attempt?: string): Promise<void> {
+  return fetch(`/api/books/${id}/generate`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(attempt ? { attempt } : {}),
+    keepalive: true,
+  }).then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
+/* What the server has saved of the book, or null when it could not be read
+   (offline, signed out): the caller simply looks again later. */
+async function readSavedBook(id: string, signal: AbortSignal): Promise<SavedBook | null> {
+  try {
+    const res = await fetch(`/api/books/${id}`, { signal, cache: "no-store" });
+    if (!res.ok) return null;
+    const json = await readReply<{
+      book: { status?: unknown; running?: unknown };
+      chapters: SavedBook["chapters"];
+    }>(res);
+    if (!json.book) return null;
+    return {
+      status: String(json.book.status ?? ""),
+      running: json.book.running === true,
+      chapters: Array.isArray(json.chapters) ? json.chapters : [],
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    return null;
+  }
+}
+
+/* The chapters on screen, brought up to what the server has saved. A
+   chapter streamed here keeps its text until the saved one replaces it. */
+function withSaved(prev: LiveChapter[], saved: SavedBook): LiveChapter[] {
+  return prev.map((chapter): LiveChapter => {
+    const row = saved.chapters.find((item) => item.position === chapter.position);
+    if (!row || chapter.status === "ready") return chapter;
+    if (row.status === "ready") {
+      return { ...chapter, title: row.title || chapter.title, body: row.body ?? "", status: "ready" };
+    }
+    if (row.status === "writing") {
+      return chapter.status === "writing" ? chapter : { ...chapter, body: "", status: "writing" };
+    }
+    return { ...chapter, body: "", status: "pending" };
+  });
+}
+
+/* A wait that the Stop button (or leaving the page) cuts short. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = window.setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        window.clearTimeout(timer);
+        reject(new DOMException("Aborted", "AbortError"));
+      },
+      { once: true },
+    );
+  });
+}
+
+/* The chapters a resumed book opens with. Chapter rows only exist once a
+   first writing call has run, so a book refused or stopped before that has
+   an outline and no rows: its chapters come from the outline, or the screen
+   would stay empty for the whole run. */
+function resumeChapters(resume?: ResumeBook): LiveChapter[] {
+  if (!resume) return [];
+  if (resume.outline.length > 0) {
+    const saved = new Map(resume.chapters.map((chapter) => [chapter.position, chapter]));
+    return resume.outline.map((planned, position): LiveChapter => {
+      const row = saved.get(position);
+      return row?.done
+        ? { position, title: row.title || planned.title, body: row.body, status: "ready" }
+        : { position, title: planned.title, body: "", status: "pending" };
+    });
+  }
+  return resume.chapters.map(
+    (chapter): LiveChapter => ({
+      position: chapter.position,
+      title: chapter.title,
+      body: chapter.done ? chapter.body : "",
+      status: chapter.done ? "ready" : "pending",
+    }),
+  );
+}
+
+export function ScribeFlow({
+  defaultAuthor = "",
+  resume,
+  wallet = { plan: "free", balance: 0 },
+}: {
+  defaultAuthor?: string;
+  resume?: ResumeBook;
+  /** What the account can spend: the free book, or Pro credits. */
+  wallet?: { plan: "free" | "pro"; balance: number };
+}) {
   const router = useRouter();
-  const [step, setStep] = useState<Step>("idea");
-  const [idea, setIdea] = useState("");
-  const [statusLine, setStatusLine] = useState("Scribe is listening.");
+  /* One id for this book's creation, sent with the request: a double click
+     or a retry after a network cut is recognised by the server as the same
+     book, created and paid for once. */
+  const creationId = useRef<string>(newRequestId());
+  const building = useRef(false);
+  /* The book a creation id was minted for. A retry of the same book keeps
+     its id (so it is never made or paid twice); a different book (idea,
+     format, title or outline changed) gets a new one, rather than quietly
+     reopening the earlier book. */
+  const creationFor = useRef<string | null>(null);
+  function requestIdFor(book: unknown): string {
+    const key = JSON.stringify(book);
+    if (creationFor.current !== null && creationFor.current !== key) creationId.current = newRequestId();
+    creationFor.current = key;
+    return creationId.current;
+  }
+  const [balance, setBalance] = useState(wallet.balance);
+  const [step, setStep] = useState<Step>(resume ? "writing" : "idea");
+  const [idea, setIdea] = useState(resume?.idea ?? "");
+  const [statusLine, setStatusLine] = useState(
+    resume ? (resume.running ? "Scribe is still writing." : "Generation stopped.") : "Scribe is listening.",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [formatSlug, setFormatSlug] = useState("lead-magnet");
-  const [formatName, setFormatName] = useState("Lead Magnet");
+  const [formatSlug, setFormatSlug] = useState(resume?.formatSlug ?? "lead-magnet");
+  const [formatName, setFormatName] = useState(resume?.formatName ?? "Lead Magnet");
   const [formatReason, setFormatReason] = useState("");
-  // Kept in step with the API reply but never shown: there is no balance,
-  // no deduction and no billing yet, so a cost on screen would be a promise.
-  const [, setCredits] = useState(25);
+  /* What the chosen format costs on Pro, shown before anything is written. */
+  const [credits, setCredits] = useState(25);
   const [showFormatPicker, setShowFormatPicker] = useState(false);
   const [chapterRange, setChapterRange] = useState("5–7");
 
   const [titles, setTitles] = useState<TitleOption[]>([]);
-  const [selectedTitle, setSelectedTitle] = useState("");
+  const [selectedTitle, setSelectedTitle] = useState(resume?.title ?? "");
   const [customTitle, setCustomTitle] = useState("");
   const [showCustomTitle, setShowCustomTitle] = useState(false);
 
-  const [outlineChapters, setOutlineChapters] = useState<OutlineChapter[]>([]);
-  const [subtitle, setSubtitle] = useState("");
+  const [outlineChapters, setOutlineChapters] = useState<OutlineChapter[]>(
+    resume?.outline.length
+      ? resume.outline
+      : (resume?.chapters ?? []).map((chapter) => ({ title: chapter.title, summary: "" })),
+  );
+  const [subtitle, setSubtitle] = useState(resume?.subtitle ?? "");
   /* Drawn on the cover and printed on the title page. Starts as the account
      name; a pen name goes here, before anything is drawn. */
   const [author, setAuthor] = useState(defaultAuthor.slice(0, COVER_AUTHOR_MAX));
 
-  const [bookId, setBookId] = useState<string | null>(null);
+  const [bookId, setBookId] = useState<string | null>(resume?.id ?? null);
   const generation = useRef<AbortController | null>(null);
   /* Set by the Stop button before aborting, so the abort is reported as a
      stop the user asked for rather than swallowed as an unmount. */
   const stopRequested = useRef(false);
-  const [stopped, setStopped] = useState(false);
-  const [liveChapters, setLiveChapters] = useState<LiveChapter[]>([]);
-  const [activePosition, setActivePosition] = useState(0);
+  const [stopped, setStopped] = useState(Boolean(resume));
+  /* Set when the book is not paused but being written (or was stopped)
+     somewhere else: the banner says so and offers to take it over. */
+  const [elsewhere, setElsewhere] = useState<Elsewhere | null>(
+    resume?.running ? "running" : null,
+  );
+  /* The writing request this page has going, from the moment it is sent
+     (the server may take a second to start it): Stop, or leaving the page,
+     stops that run on the server too, and never another tab's. */
+  const liveRun = useRef<LiveRun | null>(null);
+  /* Set when the page was left (or put in the browser's page cache) while
+     writing: the run was stopped then, so a page brought back from the
+     cache must say so instead of waiting on it. */
+  const leftWhileWriting = useRef(false);
+  const [liveChapters, setLiveChapters] = useState<LiveChapter[]>(() => resumeChapters(resume));
+  const [activePosition, setActivePosition] = useState(
+    () => resumeChapters(resume).find((chapter) => chapter.status !== "ready")?.position ?? 0,
+  );
   const [writingLabel, setWritingLabel] = useState("");
 
   const coverRequest = useRef<AbortController | null>(null);
-  const [coverStatus, setCoverStatus] = useState<CoverStatus>("idle");
-  const [coverUrl, setCoverUrl] = useState<string | null>(null);
+  const [coverStatus, setCoverStatus] = useState<CoverStatus>(
+    resume?.coverUrl ? "ready" : "idle",
+  );
+  const [coverUrl, setCoverUrl] = useState<string | null>(resume?.coverUrl ?? null);
 
   const ebookFormats = useMemo(
     () => formats.filter((f) => f.slug !== "coloring-book"),
@@ -117,14 +370,75 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
 
   /* Closing the tab or navigating away used to leave the server writing into a
      connection nobody was reading, and the book sat in "writing" for good.
-     Aborting ends the request so the book can be picked up again. */
-  useEffect(
-    () => () => {
+     Aborting ends the request, and the server is told to stop as well, so
+     the book is paused at once and can be picked up again. Navigating
+     inside the app unmounts this component; closing or reloading the tab
+     does not, and only "pagehide" is sure to fire then. */
+  useEffect(() => {
+    const onPageHide = () => {
+      const run = liveRun.current;
+      if (!run) return;
+      leftWhileWriting.current = true;
+      void requestServerStop(run.id, run.attempt);
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted || !leftWhileWriting.current) return;
+      // Back from the browser's page cache: the run was stopped on the way out.
+      leftWhileWriting.current = false;
+      stopRequested.current = true;
+      liveRun.current = null;
+      generation.current?.abort();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+      const run = liveRun.current;
+      if (run) void requestServerStop(run.id, run.attempt);
+      liveRun.current = null;
       generation.current?.abort();
       coverRequest.current?.abort();
-    },
-    [],
-  );
+    };
+  }, []);
+
+  /* The book is being written by a run this page does not hold: another
+     tab, or the page as it was before a reload (that run was told to stop
+     and lets go within seconds). Its saved chapters show up here, and once
+     it has let go the banner offers Resume instead of Continue here. Twice
+     in a row, so the blink between two calls of another tab's run is not
+     taken for an ending. */
+  useEffect(() => {
+    if (elsewhere !== "running" || !bookId || busy) return;
+    const watch = new AbortController();
+    void (async () => {
+      let idle = 0;
+      try {
+        while (true) {
+          await pause(WATCH_POLL_MS, watch.signal);
+          const saved = await readSavedBook(bookId, watch.signal);
+          if (!saved) continue;
+          setLiveChapters((prev) => withSaved(prev, saved));
+          if (saved.status === "ready") {
+            setStopped(false);
+            setElsewhere(null);
+            setStatusLine("Scribe finished your book.");
+            setStep("done");
+            return;
+          }
+          idle = saved.running ? 0 : idle + 1;
+          if (idle >= 2) {
+            setElsewhere(null);
+            setStatusLine("Generation stopped.");
+            return;
+          }
+        }
+      } catch {
+        // Left the page, or took the book over: nothing to watch any more.
+      }
+    })();
+    return () => watch.abort();
+  }, [elsewhere, bookId, busy]);
 
   /* The book is written. Open the studio as soon as the cover is settled —
      arrived or given up — so the reader lands on both at once. A cover that
@@ -143,9 +457,11 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
      visitor signs up. Take it once, then it is gone — it never travels in a
      URL. It is plain text for the textarea, nothing else. */
   useEffect(() => {
+    // Resuming a saved book: a stray landing idea must not overwrite it.
+    if (resume) return;
     const pending = takeHandoffIdea();
     if (pending) setIdea(pending);
-  }, []);
+  }, [resume]);
 
   const activeChapter = liveChapters[activePosition] ?? liveChapters[0];
   const finalTitle = showCustomTitle ? customTitle.trim() : selectedTitle;
@@ -165,15 +481,14 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "format", idea: trimmed }),
       });
-      const json = (await res.json()) as {
-        formatSlug?: string;
-        formatName?: string;
-        reason?: string;
-        credits?: number;
-        chapters?: string;
-        error?: string;
-      };
-      if (!res.ok) throw new Error(json.error ?? "Could not detect format");
+      const json = await readReply<{
+        formatSlug: string;
+        formatName: string;
+        reason: string;
+        credits: number;
+        chapters: string;
+      }>(res);
+      if (!res.ok) throw new Error(failureCode(res, json));
       setFormatSlug(json.formatSlug ?? "lead-magnet");
       setFormatName(json.formatName ?? "Lead Magnet");
       setFormatReason(json.reason ?? "");
@@ -202,13 +517,9 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
           formatSlug,
         }),
       });
-      const json = (await res.json()) as {
-        titles?: TitleOption[];
-        error?: string;
-      };
-      if (!res.ok || !json.titles?.length) {
-        throw new Error(json.error ?? "Could not suggest titles");
-      }
+      const json = await readReply<{ titles: TitleOption[] }>(res);
+      if (!res.ok) throw new Error(failureCode(res, json));
+      if (!json.titles?.length) throw new Error("suggest_failed");
       setTitles(json.titles);
       setSelectedTitle(json.titles[0].title);
       setStep("titles");
@@ -232,13 +543,9 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
           formatSlug,
         }),
       });
-      const json = (await res.json()) as {
-        titles?: TitleOption[];
-        error?: string;
-      };
-      if (!res.ok || !json.titles?.length) {
-        throw new Error(json.error ?? "Could not suggest titles");
-      }
+      const json = await readReply<{ titles: TitleOption[] }>(res);
+      if (!res.ok) throw new Error(failureCode(res, json));
+      if (!json.titles?.length) throw new Error("suggest_failed");
       setTitles(json.titles);
       setSelectedTitle(json.titles[0].title);
       setShowCustomTitle(false);
@@ -268,17 +575,15 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
           title: finalTitle,
         }),
       });
-      const json = (await res.json()) as {
-        outline?: {
+      const json = await readReply<{
+        outline: {
           title: string;
           subtitle: string;
           chapters: OutlineChapter[];
         };
-        error?: string;
-      };
-      if (!res.ok || !json.outline) {
-        throw new Error(json.error ?? "Could not plan outline");
-      }
+      }>(res);
+      if (!res.ok) throw new Error(failureCode(res, json));
+      if (!json.outline) throw new Error("suggest_failed");
       setSubtitle(json.outline.subtitle);
       setOutlineChapters(json.outline.chapters);
       setSelectedTitle(json.outline.title);
@@ -298,31 +603,84 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
     return controller;
   }
 
+  /* The page is no longer writing: say what is saved, and offer to go on. */
+  function showStopped(where: Elsewhere | null) {
+    liveRun.current = null;
+    setBusy(false);
+    setStopped(true);
+    setElsewhere(where);
+    setWritingLabel("");
+    setLiveChapters((prev) =>
+      prev.map((chapter) =>
+        chapter.status === "writing" ? { ...chapter, status: "pending", body: "" } : chapter,
+      ),
+    );
+    setStatusLine(where === "running" ? "Scribe is still writing." : "Generation stopped.");
+  }
+
   /* Streams one generation run for an existing book. A resume calls this
      again on the same id: the server replays the chapters already written
-     and only pays for the rest. */
-  async function streamGeneration(id: string, controller: AbortController) {
+     and only pays for the rest. Until `retryUntil`, "still being written"
+     is answered by asking again (a run that was just stopped or cut off is
+     letting go of the book); `waiting` keeps that status line in place. */
+  async function streamGeneration(
+    id: string,
+    controller: AbortController,
+    retryUntil = 0,
+    waiting = false,
+  ) {
     setBusy(true);
     setError(null);
     setStopped(false);
-    setStatusLine("Scribe is writing your book…");
+    setElsewhere(null);
+    if (!waiting) setStatusLine("Scribe is writing your book…");
     setStep("writing");
+
+    /* Named before it is sent: a Stop in the second it takes the server to
+       start this run must still reach it. */
+    const attempt = newRequestId();
+    liveRun.current = { id, attempt };
+    // Set once the server has taken the book for this request.
+    let accepted = false;
 
     try {
       const generateRes = await fetch(`/api/books/${id}/generate`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ attempt }),
         signal: controller.signal,
       });
       if (!generateRes.ok || !generateRes.body) {
-        const fail = (await generateRes.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        throw new Error(fail?.error ?? "Generation failed");
+        // Refused: no run of this page's is going on.
+        if (liveRun.current?.attempt === attempt) liveRun.current = null;
+        const code = failureCode(generateRes, await readReply(generateRes));
+        if (code === "already_generating" && Date.now() < retryUntil) {
+          setStatusLine("Picking up where Scribe stopped…");
+          await pause(RESTART_POLL_MS, controller.signal);
+          await streamGeneration(id, controller, retryUntil, true);
+          return;
+        }
+        // Finished meanwhile (another tab, or the last slice): the studio has it.
+        if (code === "already_written") {
+          liveRun.current = null;
+          setBusy(false);
+          setWritingLabel("");
+          setStatusLine("Scribe finished your book.");
+          setStep("done");
+          return;
+        }
+        throw new Error(code);
       }
+      accepted = true;
+      setStatusLine("Scribe is writing your book…");
+      setWritingLabel("");
 
       const reader = generateRes.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      /* Set by a terminal event. A stream that ends without one was cut
+         (platform timeout, crash): without this the screen spun forever. */
+      let settled = false;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -341,6 +699,31 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
             string,
             unknown
           >;
+
+          /* The plan the server is writing from. A resumed book may have had
+             no chapter rows when the page opened: without this, every event
+             below mapped over an empty list and nothing showed for minutes. */
+          if (event === "outline") {
+            const planned = (Array.isArray(data.chapters) ? data.chapters : []).map(
+              (chapter: { title?: unknown; summary?: unknown } | null) => ({
+                title: String(chapter?.title ?? ""),
+                summary: String(chapter?.summary ?? ""),
+              }),
+            );
+            if (planned.length > 0) {
+              setOutlineChapters(planned);
+              setLiveChapters((prev) =>
+                planned.map((chapter, position): LiveChapter => {
+                  const known = prev.find((item) => item.position === position);
+                  return known && known.status === "ready" && known.title === chapter.title
+                    ? known
+                    : { position, title: chapter.title, body: "", status: "pending" };
+                }),
+              );
+            }
+            if (typeof data.title === "string" && data.title) setSelectedTitle(data.title);
+            if (typeof data.subtitle === "string") setSubtitle(data.subtitle);
+          }
 
           if (event === "chapter_start") {
             const position = Number(data.position);
@@ -394,6 +777,8 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
           }
 
           if (event === "done") {
+            settled = true;
+            liveRun.current = null;
             setStep("done");
             setStatusLine("Scribe finished your book.");
             setBusy(false);
@@ -411,36 +796,101 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
             return;
           }
 
+          /* The run was stopped from somewhere else: Stop in another tab, or
+             another tab taking the book over. This page is not writing it
+             any more. */
+          if (event === "stopped") {
+            settled = true;
+            showStopped("stopped");
+            return;
+          }
+
           if (event === "error") {
-            throw new Error(String(data.message ?? "Generation failed"));
+            // The server sends a code; its raw provider message stays in its log.
+            throw new Error(String(data.code ?? data.message ?? "generation_failed"));
           }
         }
       }
+      if (!settled) throw new Error("connection_lost");
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         // Unmount: the reader has already left, so say nothing.
         if (!stopRequested.current) return;
         // The Stop button: keep the page, tell the user what is saved.
-        setBusy(false);
-        setStopped(true);
-        setWritingLabel("");
-        setLiveChapters((prev) =>
-          prev.map((chapter) =>
-            chapter.status === "writing" ? { ...chapter, status: "pending", body: "" } : chapter,
-          ),
-        );
-        setStatusLine("Generation stopped.");
+        showStopped(null);
         return;
       }
+      /* The connection dropped after the server took the book. The run may
+         well be going on without us: stopping it, or calling again at once,
+         would buy the chapter it is writing a second time. */
+      const dropped =
+        err instanceof TypeError || (err instanceof Error && err.message === "connection_lost");
+      if (accepted && dropped) {
+        await reconnect(id, controller);
+        return;
+      }
+      liveRun.current = null;
       setBusy(false);
+      setWritingLabel("");
+      /* Someone else has the book: the banner says so, shows its chapters
+         as they are saved, and offers to take it over. */
+      if (err instanceof Error && err.message === "already_generating") {
+        showStopped("running");
+        return;
+      }
       setError(friendlyError(err));
       setStep("outline");
       setStatusLine("Scribe is ready when you are.");
     }
   }
 
+  /* This page's run lost its connection. On the platform the run usually
+     goes on regardless: it saves each chapter and hands the book back at
+     the end of its call (a run that died lets go within a minute). So the
+     book is watched, its chapters appear as they are saved, and once the
+     run has let go the writing carries on from there, as after any call.
+     Stop still reaches the run: liveRun keeps its id. */
+  async function reconnect(id: string, controller: AbortController) {
+    setStatusLine("The connection dropped. Reconnecting…");
+    setWritingLabel("Reconnecting to Scribe…");
+    const giveUpAt = Date.now() + RECONNECT_WAIT_MS;
+    try {
+      while (Date.now() < giveUpAt) {
+        await pause(WATCH_POLL_MS, controller.signal);
+        const saved = await readSavedBook(id, controller.signal);
+        if (!saved) continue;
+        setLiveChapters((prev) => withSaved(prev, saved));
+        if (saved.status === "ready") {
+          liveRun.current = null;
+          setBusy(false);
+          setWritingLabel("");
+          setStatusLine("Scribe finished your book.");
+          setStep("done");
+          return;
+        }
+        if (saved.running) continue;
+        await streamGeneration(id, controller, Date.now() + RESTART_WAIT_MS, true);
+        return;
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        if (stopRequested.current) showStopped(null);
+        return;
+      }
+    }
+    // Still out of reach after all that time: the reader decides when to go on.
+    showStopped(null);
+    setError(ERROR_TEXT.connection_lost);
+  }
+
   function stopGeneration() {
     stopRequested.current = true;
+    const run = liveRun.current;
+    liveRun.current = null;
+    /* The aborted request alone may never reach the server: tell it which
+       run to stop. Nothing of this page's is running (a wait between two
+       tries): nothing to tell, and another tab's run is left alone. */
+    if (run) void requestServerStop(run.id, run.attempt);
     generation.current?.abort();
   }
 
@@ -458,11 +908,14 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
         method: "POST",
         signal: controller.signal,
       });
-      const json = (await res.json().catch(() => null)) as {
-        candidate?: { url?: string | null };
-        error?: string;
-      } | null;
-      if (!res.ok || !json?.candidate?.url) throw new Error(json?.error ?? "cover_failed");
+      const json = await readReply<{ candidate: { url?: string | null }; pending: boolean }>(res);
+      /* Another request is still drawing it (the author left and came back
+         while it was being drawn): it lands in the studio, not drawn twice. */
+      if (res.status === 202 || json.pending) {
+        setCoverStatus("elsewhere");
+        return;
+      }
+      if (!res.ok || !json.candidate?.url) throw new Error("cover_failed");
       setCoverUrl(json.candidate.url);
       setCoverStatus("ready");
     } catch (err) {
@@ -471,18 +924,45 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
     }
   }
 
+  /* The welcome cover, for a book that has none yet. A resumed book that
+     already has one (the welcome cover, or covers from the studio) never
+     asks for another. */
+  function welcomeCoverIfMissing(id: string) {
+    if (resume?.hasCover) return;
+    void startWelcomeCover(id);
+  }
+
   async function resumeGeneration() {
     if (!bookId) return;
-    await streamGeneration(bookId, freshController());
+    welcomeCoverIfMissing(bookId);
+    await streamGeneration(bookId, freshController(), Date.now() + RESTART_WAIT_MS);
+  }
+
+  /* The book is being written somewhere else (another tab, or a run that has
+     not noticed yet that its page is gone): stop that run, then go on here.
+     The finished chapters are kept either way. */
+  async function takeOver() {
+    if (!bookId) return;
+    const controller = freshController();
+    setBusy(true);
+    setError(null);
+    setStatusLine("Picking up where Scribe stopped…");
+    await requestServerStop(bookId);
+    if (controller.signal.aborted) return;
+    welcomeCoverIfMissing(bookId);
+    await streamGeneration(bookId, controller, Date.now() + RESTART_WAIT_MS, true);
   }
 
   async function buildBook() {
     // A book that was stopped picks up where it left off; no second copy.
     if (bookId) {
-      if (coverStatus !== "ready") void startWelcomeCover(bookId);
-      await streamGeneration(bookId, freshController());
+      welcomeCoverIfMissing(bookId);
+      await streamGeneration(bookId, freshController(), Date.now() + RESTART_WAIT_MS);
       return;
     }
+    // A second click before the screen has caught up does nothing.
+    if (building.current) return;
+    building.current = true;
 
     setBusy(true);
     setError(null);
@@ -501,11 +981,14 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
 
     let id: string;
     try {
+      /* Not tied to the Stop button: once sent, the server creates (and
+         charges for) the book whatever the page does, so the page waits for
+         its id rather than lose track of a paid book. */
       const createRes = await fetch("/api/books", {
         method: "POST",
-        signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          requestId: requestIdFor({ idea: idea.trim(), formatSlug, title: finalTitle, subtitle, outline: outlineChapters }),
           idea: idea.trim(),
           formatSlug,
           title: finalTitle,
@@ -518,21 +1001,42 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
           },
         }),
       });
-      const createJson = (await createRes.json()) as {
-        book?: { id: string };
-        error?: string;
-      };
+      const createJson = await readReply<{ book: { id: string }; balance: number }>(createRes);
+      if (typeof createJson.balance === "number") setBalance(createJson.balance);
       if (!createRes.ok || !createJson.book?.id) {
-        throw new Error(createJson.error ?? "Could not create book");
+        const code = failureCode(createRes, createJson);
+        /* The server answered and made no book (its charge was refunded):
+           the next try is a new request. A network cut keeps the same id,
+           since the book may exist. */
+        if (code === "create_failed" || code === "request_spent") creationId.current = newRequestId();
+        throw new Error(code === "request_spent" ? "create_failed" : code);
       }
       id = createJson.book.id;
-      setBookId(id);
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return;
+      building.current = false;
+      // The page was left meanwhile: nobody to tell.
+      if (controller.signal.aborted && !stopRequested.current) return;
       setBusy(false);
       setError(friendlyError(err));
       setStep("outline");
       setStatusLine("Scribe is ready when you are.");
+      return;
+    }
+
+    /* Left the page while the book was being created: it is saved, and
+       waits on the dashboard. */
+    if (controller.signal.aborted && !stopRequested.current) return;
+
+    setBookId(id);
+    /* The address now names the book, so a reload, a phone reopening the
+       tab, or the back button comes back to it, not to a blank page or the
+       free-plan wall. The native call does not re-render the page, so the
+       writing goes on. */
+    window.history.replaceState(null, "", `/create?resume=${id}`);
+
+    // Stop was pressed while the book was being created: it exists, nothing is written yet.
+    if (stopRequested.current) {
+      showStopped(null);
       return;
     }
 
@@ -569,9 +1073,13 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
                 </p>
                 <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
                   Tell me what it&apos;s about in a sentence or two. I&apos;ll
-                  pick the best format, plan the chapters, write the whole
-                  thing, and hand you a finished book to download — usually in
-                  a few minutes.
+                  pick the best format, plan the chapters and write the whole
+                  thing, chapter by chapter, then open the finished book in
+                  your studio
+                  {wallet.plan === "pro"
+                    ? ", ready to edit and export."
+                    : ", ready to read and edit."}{" "}
+                  A short guide takes a few minutes; a long book takes longer.
                 </p>
               </div>
 
@@ -873,14 +1381,43 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
               </div>
 
               <p className="text-xs text-muted-foreground">
-                Scribe writes all {outlineChapters.length} chapters in a few
-                minutes. You can leave anytime; it keeps writing.
+                Scribe writes the {outlineChapters.length} chapters one after
+                another, about a minute each. Keep this page open while it
+                writes; if you leave, it pauses, and your dashboard picks the
+                book up where it stopped.
               </p>
+
+              {bookId ? null : wallet.plan === "pro" ? (
+                <div
+                  className={`rounded-2xl border px-4 py-3 text-sm ${
+                    balance < credits ? "border-destructive/40 bg-background" : "border-primary/30 bg-primary-soft"
+                  }`}
+                >
+                  <p>
+                    This book uses <span className="font-bold">{credits} credits</span>. You have{" "}
+                    <span className="font-bold tabular-nums">{balance.toLocaleString("en-US")}</span>.
+                  </p>
+                  {balance < credits ? (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Not enough for this format.{" "}
+                      <a href="/account#plan-heading" className="font-semibold text-foreground underline underline-offset-4">
+                        Move up a tier
+                      </a>{" "}
+                      or wait for your renewal, when your balance is reset.
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="rounded-2xl border border-primary/30 bg-primary-soft px-4 py-3 text-sm">
+                  This is your <span className="font-bold">free book</span>: written end to end and yours to read
+                  in full. Exports come with Pro.
+                </p>
+              )}
 
               <div className="flex justify-end">
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || (!bookId && wallet.plan === "pro" && balance < credits)}
                   onClick={buildBook}
                   className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary disabled:opacity-60"
                 >
@@ -993,15 +1530,26 @@ export function ScribeFlow({ defaultAuthor = "" }: { defaultAuthor?: string }) {
                   className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/30 bg-primary-soft px-4 py-3 text-sm"
                 >
                   <span className="font-medium">
-                    Generation stopped — your finished chapters are saved.
+                    {elsewhere === "running"
+                      ? "Scribe is still writing this book, in another tab or from before you reloaded. Its chapters show up here as they are saved."
+                      : elsewhere === "stopped"
+                        ? "Writing was stopped from another tab or window. Your finished chapters are saved."
+                        : "Writing paused — your finished chapters are saved."}
                   </span>
                   <button
                     type="button"
-                    onClick={resumeGeneration}
-                    className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong"
+                    disabled={busy}
+                    onClick={elsewhere ? takeOver : resumeGeneration}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:opacity-60"
                   >
-                    Resume writing
-                    <ArrowRight className="size-3.5" aria-hidden="true" />
+                    {busy ? (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <>
+                        {elsewhere ? "Continue here" : "Resume writing"}
+                        <ArrowRight className="size-3.5" aria-hidden="true" />
+                      </>
+                    )}
                   </button>
                 </div>
               ) : (
@@ -1090,6 +1638,24 @@ function CoverSlot({
           <BookImage className="size-5 text-muted-foreground/60" aria-hidden="true" />
           <p className="mt-2 text-[11px] leading-snug text-muted-foreground">
             The cover didn&apos;t come through. You can draw one in the studio.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  /* Nothing is being drawn from this page (a paused book, or a cover still
+     being drawn by an earlier visit): a quiet frame, not a pulse that
+     promises a picture. */
+  if (status === "idle" || status === "elsewhere") {
+    return (
+      <div className="rounded-2xl border border-border/80 p-3">
+        <div className="flex aspect-[2/3] flex-col items-center justify-center rounded-lg border border-dashed border-border bg-surface px-3 text-center">
+          <BookImage className="size-5 text-muted-foreground/60" aria-hidden="true" />
+          <p className="mt-2 text-[11px] leading-snug text-muted-foreground">
+            {status === "elsewhere"
+              ? "Your cover is still being drawn. It will be waiting in the studio."
+              : "Your cover appears here."}
           </p>
         </div>
       </div>

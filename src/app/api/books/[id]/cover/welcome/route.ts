@@ -1,8 +1,17 @@
 import { NextResponse } from "next/server";
 import { auth, currentUser } from "@clerk/nextjs/server";
-import { getBookForUser, updateBook } from "@/lib/books";
+import { getBookForUser, updateBook, type BookRow } from "@/lib/books";
 import { COVER_AUTHOR_MAX, type CoverCandidate } from "@/lib/cover-rules";
-import { signCoverArt, uploadCoverArt } from "@/lib/covers";
+import {
+  TIMED_OUT,
+  appendCoverCandidates,
+  claimCoverDraw,
+  coverDrawKey,
+  releaseCoverDraw,
+  signCoverArt,
+  untilDeadline,
+  uploadCoverArt,
+} from "@/lib/covers";
 import {
   coverBrief,
   coverDirections,
@@ -20,20 +29,48 @@ import { originAllowed } from "@/lib/request-origin";
 
 type Params = { params: Promise<{ id: string }> };
 
-/* One brief and one image: well under two minutes. */
-export const maxDuration = 120;
+/* One brief and one image, plus the wait for another request's cover (see
+   below). Same ceiling as the cover runs; the work itself is cut off well
+   before it, so the request always answers and always lets go of its mark. */
+export const maxDuration = 300;
+
+/* A second request for a book whose welcome cover is already being drawn
+   waits for that cover, up to this long, instead of drawing another. */
+const WAIT_BUDGET_MS = 150_000;
+const WAIT_POLL_MS = 4_000;
+/* Counted from the start of the request: past this, the draw is given up. */
+const DRAW_DEADLINE_MS = 280_000;
+const BRIEF_BUDGET_MS = 45_000;
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function welcomeOf(book: BookRow): CoverCandidate | null {
+  return (book.cover_candidates ?? []).find((candidate) => candidate.welcome) ?? null;
+}
+
+async function reply(book: BookRow, candidate: CoverCandidate) {
+  return NextResponse.json({
+    candidate: { ...candidate, url: await signCoverArt(candidate.path) },
+    chosen: book.cover_url ?? null,
+    reused: true,
+  });
+}
 
 /**
- * POST → { candidate, chosen }
+ * POST → { candidate, chosen }    (202 { pending: true } if another request is still drawing it)
  *
  * The welcome cover: ONE cover drawn while the chapters are being written,
  * in the direction that suits the subject's register. It needs nothing but
  * the outline, so the client fires it the moment the book exists, in a
  * request of its own — the chapters never wait for it and it never waits
  * for them. It is a gift: it does not spend one of the book's cover runs.
- * Calling it again returns the same cover instead of drawing another.
+ * Calling it again returns the same cover instead of drawing another, and
+ * that holds even while the first call is still drawing.
  */
 export async function POST(request: Request, { params }: Params) {
+  const startedAt = Date.now();
   if (!originAllowed(request)) {
     return NextResponse.json({ error: "forbidden" }, { status: 403 });
   }
@@ -44,20 +81,14 @@ export async function POST(request: Request, { params }: Params) {
   }
 
   const { id } = await params;
-  const book = await getBookForUser(id, userId);
+  let book = await getBookForUser(id, userId);
   if (!book) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
 
   // Already drawn: hand it back, free.
-  const existing = (book.cover_candidates ?? []).find((candidate) => candidate.welcome);
-  if (existing) {
-    return NextResponse.json({
-      candidate: { ...existing, url: await signCoverArt(existing.path) },
-      chosen: book.cover_url ?? null,
-      reused: true,
-    });
-  }
+  const existing = welcomeOf(book);
+  if (existing) return reply(book, existing);
 
   if (!openaiConfigured()) {
     return NextResponse.json({ error: "openai_not_configured" }, { status: 503 });
@@ -68,8 +99,55 @@ export async function POST(request: Request, { params }: Params) {
     return NextResponse.json({ error: "invalid_format" }, { status: 400 });
   }
 
-  /* Two windows: a per-book one so a retried or doubled request cannot draw
-     the gift twice, and a per-user one so it stays a gift. Neither touches
+  /* Only one request draws a book's welcome cover. The author who leaves the
+     create page and comes back while it is drawing sends a second request:
+     the server keeps drawing the first one after the page is gone, so the
+     second waits for that cover rather than paying for a picture nobody
+     would ever see. */
+  const mark = coverDrawKey.welcome(book.id);
+  let claimed: boolean | null;
+  for (;;) {
+    claimed = await claimCoverDraw(mark);
+    if (claimed !== false) {
+      // The first draw may have finished between our read and the claim.
+      const fresh = await getBookForUser(book.id, userId);
+      if (!fresh) {
+        if (claimed) await releaseCoverDraw(mark);
+        return NextResponse.json({ error: "not_found" }, { status: 404 });
+      }
+      const drawn = welcomeOf(fresh);
+      if (drawn) {
+        if (claimed) await releaseCoverDraw(mark);
+        return reply(fresh, drawn);
+      }
+      book = fresh;
+      break;
+    }
+    if (Date.now() - startedAt > WAIT_BUDGET_MS) {
+      return NextResponse.json({ pending: true }, { status: 202 });
+    }
+    await sleep(WAIT_POLL_MS);
+    const fresh = await getBookForUser(book.id, userId);
+    if (!fresh) return NextResponse.json({ error: "not_found" }, { status: 404 });
+    const drawn = welcomeOf(fresh);
+    if (drawn) return reply(fresh, drawn);
+  }
+
+  try {
+    return await drawWelcome(book, userId, format, startedAt);
+  } finally {
+    if (claimed) await releaseCoverDraw(mark);
+  }
+}
+
+async function drawWelcome(
+  book: BookRow,
+  userId: string,
+  format: NonNullable<ReturnType<typeof getFormat>>,
+  startedAt: number,
+) {
+  /* Two windows: a per-book one so a run of failures cannot draw the gift
+     over and over, and a per-user one so it stays a gift. Neither touches
      the cover-run counter the studio's "Generate 3 covers" spends. */
   const perBook = await checkRateLimit(`books:cover-welcome:${book.id}`, {
     limit: 2,
@@ -100,12 +178,17 @@ export async function POST(request: Request, { params }: Params) {
 
   let brief: Awaited<ReturnType<typeof coverBrief>>;
   try {
-    brief = await coverBrief({
-      title,
-      subtitle: book.subtitle,
-      idea: book.idea,
-      chapterTitles: (book.outline?.chapters ?? []).map((chapter) => chapter.title),
-    });
+    const result = await untilDeadline(
+      coverBrief({
+        title,
+        subtitle: book.subtitle,
+        idea: book.idea,
+        chapterTitles: (book.outline?.chapters ?? []).map((chapter) => chapter.title),
+      }),
+      BRIEF_BUDGET_MS,
+    );
+    if (result === TIMED_OUT) throw new Error("welcome cover brief timed out");
+    brief = result;
   } catch (error) {
     console.error("welcome cover brief failed", error);
     brief = fallbackCoverBrief({ idea: book.idea, subtitle: book.subtitle });
@@ -122,31 +205,46 @@ export async function POST(request: Request, { params }: Params) {
     directionIndex: index,
   });
 
-  let candidate: CoverCandidate;
-  try {
+  /* Past the deadline the picture is given up: recording it later, once
+     this request has already answered "failed" and let go of its mark,
+     could put a second welcome cover next to one drawn by a retry. */
+  let abandoned = false;
+  const draw = (async () => {
     const picture = await generateCover(prompt, `welcome ${brief.register}/${direction.id}`, undefined, coverSizeFor(book.format_slug));
+    if (abandoned) return null;
     const path = await uploadCoverArt(userId, book.id, picture, COVER_MIME);
-    candidate = {
+    if (abandoned) return null;
+    const candidate: CoverCandidate = {
       path,
       createdAt: new Date().toISOString(),
       variant: `${brief.register}/${direction.id}`,
       title,
       welcome: true,
     };
+    const saved = await appendCoverCandidates(book.id, [candidate]);
+    return saved ? { candidate, chosen: saved.chosen } : null;
+  })();
+
+  let drawn: Awaited<typeof draw> | typeof TIMED_OUT;
+  try {
+    drawn = await untilDeadline(draw, startedAt + DRAW_DEADLINE_MS - Date.now());
   } catch (error) {
     console.error("welcome cover failed", error);
     return NextResponse.json({ error: "cover_failed" }, { status: 502 });
   }
-
-  /* Re-read before writing: a cover run may have landed while we drew. */
-  const latest = await getBookForUser(book.id, userId);
-  const candidates = [...(latest?.cover_candidates ?? []), candidate];
-  const chosen = latest?.cover_url ?? candidate.path;
-  await updateBook(book.id, { cover_candidates: candidates, cover_url: chosen });
+  if (drawn === TIMED_OUT) {
+    abandoned = true;
+    console.error("welcome cover cut off at the time limit", { book: book.id });
+    return NextResponse.json({ error: "cover_failed" }, { status: 502 });
+  }
+  if (!drawn) {
+    // The book was deleted while its cover was drawn.
+    return NextResponse.json({ error: "not_found" }, { status: 404 });
+  }
 
   return NextResponse.json({
-    candidate: { ...candidate, url: await signCoverArt(candidate.path) },
-    chosen,
+    candidate: { ...drawn.candidate, url: await signCoverArt(drawn.candidate.path) },
+    chosen: drawn.chosen,
     reused: false,
   });
 }

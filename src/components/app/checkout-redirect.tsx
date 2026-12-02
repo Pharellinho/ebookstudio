@@ -3,18 +3,18 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Loader2 } from "lucide-react";
-import type { PaidPlanId } from "@/lib/billing/plans";
 
 const MESSAGES: Record<string, string> = {
   billing_not_configured: "Payments are not switched on yet. Please try again later.",
   rate_limited: "Too many attempts in a row. Give it a minute and try again.",
+  change_tier: "You already have Pro. Change your tier from your account page.",
 };
 
 /**
  * Asks the server for a Checkout link and sends the browser there. Runs
  * only once the page is on screen, so a prefetch never opens a session.
  */
-export function CheckoutRedirect({ plan }: { plan: PaidPlanId }) {
+export function CheckoutRedirect({ credits }: { credits: number }) {
   const [error, setError] = useState<string | null>(null);
   const started = useRef(false);
 
@@ -29,7 +29,7 @@ export function CheckoutRedirect({ plan }: { plan: PaidPlanId }) {
         const res = await fetch("/api/billing/checkout", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ plan }),
+          body: JSON.stringify({ credits }),
         });
         const json = (await res.json().catch(() => null)) as { url?: string; error?: string } | null;
         if (!res.ok || !json?.url) throw new Error(json?.error ?? "checkout_failed");
@@ -39,7 +39,7 @@ export function CheckoutRedirect({ plan }: { plan: PaidPlanId }) {
         setError(MESSAGES[code] ?? "The checkout could not be opened. Try again in a moment.");
       }
     })();
-  }, [plan]);
+  }, [credits]);
 
   if (error) {
     return (

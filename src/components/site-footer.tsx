@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { landingOnly } from "@/components/site-header";
 import { Logo } from "@/components/logo";
 import { site } from "@/lib/site";
 
@@ -59,7 +60,7 @@ export function SiteFooter() {
             <h2 className="font-display text-sm font-bold">{column.title}</h2>
             <ul className="mt-4 space-y-2.5">
               {column.links.map((link) => (
-                <li key={link.href}>
+                <li key={link.href} className={landingOnly(link.href) || undefined}>
                   <Link
                     href={link.href}
                     className="text-sm text-muted-foreground transition-colors duration-200 hover:text-primary"

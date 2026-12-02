@@ -266,10 +266,13 @@ export function Sheet({
     case "contents":
       return (
         <ContentsSheet
-          entries={chapters.map((chapter, position) => ({
-            title: chapter.title,
-            folio: layout.chapterFolio[position] ?? 1,
-          }))}
+          entries={chapters
+            .map((chapter, position) => ({
+              title: chapter.title,
+              folio: layout.chapterFolio[position] ?? 1,
+            }))
+            .slice(sheet.from, sheet.to + 1)}
+          first={sheet.from}
           design={design}
           theme={theme}
         />

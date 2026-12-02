@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { Check } from "lucide-react";
+import { ArrowRight, Check } from "lucide-react";
+import { MAX_COLORING_PAGES } from "@/lib/coloring";
 import { formats } from "@/lib/content";
 import { IdeaForm } from "@/components/idea-form";
 import { Cta } from "@/components/sections/cta";
@@ -17,9 +18,16 @@ export async function generateMetadata({
   const format = formats.find((item) => item.slug === slug);
   if (!format) return {};
 
+  /* A coloring book is drawn, not written: its pack holds print-ready PDFs
+     and one PNG per page, never an EPUB or a DOCX. */
+  const description =
+    format.slug === "coloring-book"
+      ? `${format.summary} Up to ${MAX_COLORING_PAGES} pages, ${format.credits} credits. Exported as print-ready PDFs for Amazon KDP and a PNG of every page.`
+      : `${format.summary} ${format.pages} pages, ${format.chapters} chapters, ${format.credits} credits. Exported as print-ready PDF, EPUB and DOCX.`;
+
   return {
     title: `${format.name} ebooks generated with AI`,
-    description: `${format.summary} ${format.pages} pages, ${format.chapters} chapters, ${format.credits} credits. Exported as print-ready PDF, EPUB and DOCX.`,
+    description,
     alternates: { canonical: `/ebook-types/${format.slug}` },
   };
 }
@@ -52,7 +60,28 @@ export default async function EbookTypePage({
             </p>
 
             <div className="mt-8">
-              <IdeaForm />
+              {/* The idea box leads to Scribe, which writes ebooks only: a
+                  coloring idea typed there came back as a prose guide. A
+                  coloring book starts in its own studio, after sign-up. */}
+              {format.slug === "coloring-book" ? (
+                <div className="rounded-2xl border border-border bg-background p-6 shadow-sm">
+                  <p className="text-sm leading-relaxed text-muted-foreground">
+                    Coloring books have their own studio: give it a theme,
+                    approve the plan of its pages, and every page is drawn as
+                    clean black lines, ready to print. The studio is part of
+                    Pro.
+                  </p>
+                  <Link
+                    href="/signup?redirect_url=%2Fcoloring"
+                    className="mt-5 inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary transition-colors duration-200 hover:bg-primary-strong"
+                  >
+                    Open the coloring studio
+                    <ArrowRight className="size-4" aria-hidden="true" />
+                  </Link>
+                </div>
+              ) : (
+                <IdeaForm />
+              )}
             </div>
           </div>
 
@@ -74,7 +103,7 @@ export default async function EbookTypePage({
               ))}
             </ul>
 
-            <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-border pt-5 text-sm sm:grid-cols-4">
+            <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-border pt-5 text-sm sm:grid-cols-3">
               <div>
                 <dt className="text-xs text-muted-foreground">Pages</dt>
                 <dd className="mt-1 font-display font-semibold">
@@ -91,12 +120,6 @@ export default async function EbookTypePage({
                 <dt className="text-xs text-muted-foreground">Credits</dt>
                 <dd className="mt-1 font-display font-semibold text-primary">
                   {format.credits}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">Regeneration</dt>
-                <dd className="mt-1 font-display font-semibold">
-                  {format.regenCredits}
                 </dd>
               </div>
             </dl>

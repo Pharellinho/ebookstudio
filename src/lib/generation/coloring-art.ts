@@ -96,6 +96,11 @@ export async function drawColoringPage(input: {
     size: PAGE_IMAGE_SIZE,
     quality: quality(),
     output_format: "png",
+  }, {
+    /* Ends before the draw route's own deadline, and never retries on its
+       own: a retried image is a second paid image nobody will see. */
+    timeout: 230_000,
+    maxRetries: 0,
   });
   const b64 = result.data?.[0]?.b64_json;
   if (!b64) throw new Error("The image model returned no picture");

@@ -1,7 +1,8 @@
 // TEMPORARY dev-only check: writes one chapter with the real prompts and
 // reports the dashes and banned patterns before and after cleaning.
-// Answers 404 in production. Delete after tuning.
+// Dev only and signed in only (see ../guard.ts). Delete after tuning.
 import { NextResponse } from "next/server";
+import { devGate } from "../guard";
 import { cleanModelText, countProseDashes } from "@/lib/generation/clean";
 import { streamChapter } from "@/lib/generation/run";
 
@@ -15,9 +16,9 @@ const BANNED = [
 ];
 
 export async function GET() {
-  if (process.env.NODE_ENV === "production") {
-    return NextResponse.json({ error: "not_found" }, { status: 404 });
-  }
+  // Signed in, and in `next dev` only: each call spends OpenAI money.
+  const gate = await devGate();
+  if (gate instanceof NextResponse) return gate;
   let raw = "";
   for await (const chunk of streamChapter({
     idea: "How a foreign student finds a job in Germany: paperwork, where to look, how to apply, what employers expect",

@@ -7,7 +7,7 @@ import { cn } from "@/lib/cn";
 
 /* Plain words for every way a delete can fail. */
 function friendlyError(status: number | null): string {
-  if (status === 409) return "Stop the generation first.";
+  if (status === 409) return "This book is still being written. Wait a few minutes, then delete it.";
   if (status === 404) return "This book no longer exists.";
   if (status === null) return "Could not reach the server. Check your connection.";
   return "Could not delete this book. Try again in a moment.";

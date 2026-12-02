@@ -1,33 +1,146 @@
 import type { Metadata } from "next";
-import { ScribeFlow } from "@/components/app/scribe-flow";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { randomUUID } from "crypto";
+import { ArrowRight } from "lucide-react";
+import { ScribeFlow, type ResumeBook } from "@/components/app/scribe-flow";
 import { UpgradePanel } from "@/components/app/upgrade-panel";
 import { getCurrentProfile } from "@/lib/auth/session";
-import { FREE_BOOK_LIMIT, planAllowsAnotherBook } from "@/lib/billing/plans";
-import { countBooksForUser } from "@/lib/books";
+import { getBookForUser, isRunStale, listBooksForUser, listChapters } from "@/lib/books";
+import { signCoverArt } from "@/lib/covers";
+import { getFormat } from "@/lib/generation/prompts";
 
 export const metadata: Metadata = {
   title: "Create ebook",
   robots: { index: false, follow: false },
 };
 
-export default async function CreatePage() {
+type Props = PageProps<"/create">;
+
+/* An unfinished book, ready to pick up where it stopped: the outline and the
+   chapters already written come from the database, so nothing is planned or
+   paid for twice. Only the book id travels in the URL, never the idea. */
+async function loadResumeBook(bookId: string, userId: string): Promise<ResumeBook | null> {
+  const book = await getBookForUser(bookId, userId).catch(() => null);
+  if (!book || book.format_slug === "coloring-book") return null;
+  const chapters = await listChapters(book.id);
+  const outline = book.outline?.chapters ?? [];
+  if (outline.length === 0 && chapters.length === 0) return null;
+  /* Still being written somewhere (another tab, or a run finishing the
+     chapter it started): the page must not call that "paused". */
+  const running =
+    ((book.status === "outlining" || book.status === "writing") && !isRunStale(book.updated_at)) ||
+    chapters.some((chapter) => chapter.status === "writing" && !isRunStale(chapter.updated_at));
+  /* A book that already has a cover (the welcome one, or one from the
+     studio) shows it, and never asks for another welcome cover. */
+  const candidates = book.cover_candidates ?? [];
+  const coverPath =
+    book.cover_url ??
+    candidates.find((candidate) => candidate.welcome)?.path ??
+    candidates[candidates.length - 1]?.path ??
+    null;
+  return {
+    id: book.id,
+    status: book.status,
+    running,
+    hasCover: Boolean(coverPath),
+    coverUrl: coverPath ? await signCoverArt(coverPath).catch(() => null) : null,
+    idea: book.idea,
+    formatSlug: book.format_slug,
+    formatName: getFormat(book.format_slug)?.name ?? book.format_slug,
+    title: book.title ?? book.outline?.title ?? "",
+    subtitle: book.subtitle ?? book.outline?.subtitle ?? "",
+    outline: outline.map((chapter) => ({ title: chapter.title, summary: chapter.summary })),
+    chapters: chapters.map((chapter) => ({
+      position: chapter.position,
+      title: chapter.title,
+      body: chapter.status === "ready" ? chapter.body : "",
+      /* Finished, even if the author has emptied it since: Scribe never
+         writes a finished chapter again. */
+      done: chapter.status === "ready",
+    })),
+  };
+}
+
+export default async function CreatePage({ searchParams }: Props) {
   /* The name on the account is the first guess for the name on the cover;
      the author can change it before the book is built. */
   const profile = await getCurrentProfile();
-  /* The free plan holds one book: a second one is where the plan starts. */
-  if (profile && !planAllowsAnotherBook(profile.billing.plan, await countBooksForUser(profile.id))) {
+  const { resume } = await searchParams;
+
+  /* The flow's state (step, book id, chapters) lives in the client and is
+     set once, when it mounts. Next keeps the page mounted between /create
+     and /create?resume=…, so without a key "Create ebook" in the sidebar
+     reopened the last book instead of a blank idea box. A resumed book is
+     keyed by its id; a new book gets a fresh key on every visit. */
+  if (profile && typeof resume === "string" && resume) {
+    const book = await loadResumeBook(resume, profile.id);
+    if (book?.status === "ready") redirect(`/studio/${book.id}`);
+    if (book) {
+      /* Finishing a book the user already has is never "a new book": the
+         free plan's one-book limit does not apply here. */
+      return (
+        <div className="space-y-4">
+          <ScribeFlow
+            key={`resume:${book.id}`}
+            defaultAuthor={profile.displayName ?? ""}
+            resume={book}
+            wallet={{ plan: profile.billing.plan, balance: profile.billing.creditsBalance }}
+          />
+        </div>
+      );
+    }
+  }
+
+  /* The free account's one book is a right used once: written, or deleted,
+     it does not come back. The next ones are Pro, paid in credits. */
+  if (profile && profile.billing.plan === "free" && profile.billing.freeBookUsed) {
+    /* The free book may still be unfinished (a reload, a closed tab, the
+       sidebar link mid-book): the way back to it comes before the wall. */
+    const unfinished = (await listBooksForUser(profile.id, 20).catch(() => [])).find(
+      (book) => book.status !== "ready" && book.format_slug !== "coloring-book",
+    );
     return (
       <div className="mx-auto max-w-3xl space-y-4">
+        {unfinished ? (
+          <section className="rounded-2xl border border-primary/30 bg-primary-soft p-6">
+            <p className="text-[10px] font-bold uppercase tracking-wide text-primary-strong">
+              Your free book
+            </p>
+            <p className="mt-1 font-display text-lg font-semibold">
+              {unfinished.title ?? unfinished.outline?.title ?? "Untitled book"}
+            </p>
+            <p className="mt-2 max-w-xl text-sm text-muted-foreground">
+              Scribe hasn&apos;t finished it yet. Every finished chapter is saved: pick it up
+              where it stopped.
+            </p>
+            <Link
+              href={`/create?resume=${unfinished.id}`}
+              className="mt-5 inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary hover:bg-primary-strong"
+            >
+              Continue writing
+              <ArrowRight className="size-4" aria-hidden="true" />
+            </Link>
+          </section>
+        ) : null}
         <UpgradePanel
           title="Your next book"
-          body={`The free plan holds ${FREE_BOOK_LIMIT === 1 ? "one complete book" : `${FREE_BOOK_LIMIT} books`}, written end to end and readable in full. A plan opens the next ones, with every export.`}
+          body={
+            unfinished
+              ? "Your free book is the one above: finish it and read it in full. Pro opens the next books, paid in credits, with every export."
+              : "Your free book has been used: it is yours to read in full. Pro opens the next books, paid in credits, with every export."
+          }
         />
       </div>
     );
   }
   return (
     <div className="space-y-4">
-      <ScribeFlow defaultAuthor={profile?.displayName ?? ""} />
+      <ScribeFlow
+        key={`new:${randomUUID()}`}
+        defaultAuthor={profile?.displayName ?? ""}
+        wallet={{ plan: profile?.billing.plan ?? "free", balance: profile?.billing.creditsBalance ?? 0 }}
+      />
     </div>
   );
 }

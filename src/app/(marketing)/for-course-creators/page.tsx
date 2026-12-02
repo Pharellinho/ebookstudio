@@ -4,7 +4,7 @@ import { UseCasePage, type UseCaseContent } from "@/components/use-case-page";
 export const metadata: Metadata = {
   title: "For course creators",
   description:
-    "Turn your curriculum into a companion ebook and workbook students actually finish. EbookStudio generates chapter-per-lesson guides, recap sheets and print-ready exports.",
+    "Turn your curriculum into a companion ebook and workbook students actually finish. EbookStudio generates chapter-per-lesson guides, an action step for every lesson and print-ready exports.",
   alternates: { canonical: "/for-course-creators" },
 };
 
@@ -16,21 +16,21 @@ const content: UseCaseContent = {
   problems: [
     {
       title: "Completion stalls in the middle",
-      body: "A companion book lets students skim, re-read and catch up without rewatching an hour of video. Recap sheets close every chapter with the action for that lesson.",
+      body: "A companion book lets students skim, re-read and catch up without rewatching an hour of video. Every chapter closes on the action for that lesson.",
     },
     {
       title: "Writing the workbook never happens",
-      body: "Exercises, prompts and reflection questions are the part everyone plans and nobody writes. The workbook format generates them per module, ready to print.",
+      body: "Exercises, prompts and reflection questions are the part everyone plans and nobody writes. The workbook format closes every module with an exercise, ready to print.",
     },
     {
-      title: "Terminology drifts across lessons",
-      body: "The studio keeps the full outline in context, so the words you use in module one still mean the same thing in module fifteen.",
+      title: "The companion drifts from the course",
+      body: "Describe your modules in the brief and the outline is built from them. You review it before a single chapter is written, and every chapter is then written from its line in that outline.",
     },
   ],
   outcomes: [
     "One chapter per lesson or module, matched to your curriculum",
-    "Recap sheets and action items at the end of each chapter",
-    "A fillable workbook students can print",
+    "An action step at the end of each chapter",
+    "A workbook students can print and work through",
     "A bonus asset for your order bump or upsell",
     "Exports in PDF, EPUB and DOCX",
   ],

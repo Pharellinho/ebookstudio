@@ -1,23 +1,30 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { headers } from "next/headers";
-import { CheckCircle2, Mail } from "lucide-react";
-import { ReferralLink } from "@/components/referral-link";
+import { CheckCircle2 } from "lucide-react";
 import { getClientIp } from "@/lib/client-ip";
 import { checkRateLimit, hashIp } from "@/lib/rate-limit";
 import { ButtonLink } from "@/components/ui/button";
+import { DEFAULT_TIER } from "@/lib/billing/plans";
 import { site } from "@/lib/site";
-import { waitlistOffer } from "@/lib/waitlist-offer";
-import { confirmWaitlist, getStanding } from "@/lib/waitlist";
+import { confirmWaitlist } from "@/lib/waitlist";
 
 export const metadata: Metadata = {
-  title: `You are on the list | ${site.name}`,
+  // The root template adds "| EbookStudio" on its own.
+  title: "Welcome",
   robots: { index: false, follow: false },
 };
 
 const STANDING_LIMIT = 30;
 const STANDING_WINDOW_MS = 15 * 60 * 1000;
 
+/**
+ * Where links from the old pre-launch waitlist emails land. The waitlist and
+ * its founding offer are over: the studio is open to everyone at the public
+ * price. The page still confirms an email from an old link (harmless), then
+ * says plainly what is true today. No founding rate, bonus credits or
+ * referral rewards are promised here, because none of them exist.
+ */
 export default async function WelcomePage({
   searchParams,
 }: {
@@ -27,60 +34,14 @@ export default async function WelcomePage({
 
   const headerList = await headers();
   const ip = getClientIp(headerList);
-  const standingRate = await checkRateLimit(`standing:${hashIp(ip)}`, {
+  const rate = await checkRateLimit(`standing:${hashIp(ip)}`, {
     limit: STANDING_LIMIT,
     windowMs: STANDING_WINDOW_MS,
   });
 
-  if (!standingRate.ok) {
-    return (
-      <section className="container-page py-24 text-center">
-        <h1 className="font-display text-4xl font-extrabold">Slow down</h1>
-        <p className="mx-auto mt-4 max-w-md text-muted-foreground">
-          Too many spot lookups from this network. Wait a few minutes and try
-          again from your confirmation email.
-        </p>
-        <Link
-          href="/"
-          className="mt-8 inline-flex rounded-full bg-primary px-7 py-3.5 font-bold text-on-primary transition-colors hover:bg-primary-strong"
-        >
-          Back to the homepage
-        </Link>
-      </section>
-    );
+  if (rate.ok && code && confirm) {
+    await confirmWaitlist(code, confirm).catch(() => undefined);
   }
-
-  if (code && confirm) {
-    await confirmWaitlist(code, confirm);
-  }
-
-  const standing = code ? await getStanding(code) : null;
-
-  if (!standing) {
-    return (
-      <section className="container-page py-24 text-center">
-        <h1 className="font-display text-4xl font-extrabold">
-          We could not find that spot
-        </h1>
-        <p className="mx-auto mt-4 max-w-md text-muted-foreground">
-          The link may be incomplete. The studio is open — create your account
-          with the same email address to start writing.
-        </p>
-        <Link
-          href="/"
-          className="mt-8 inline-flex rounded-full bg-primary px-7 py-3.5 font-bold text-on-primary transition-colors hover:bg-primary-strong"
-        >
-          Back to the homepage
-        </Link>
-      </section>
-    );
-  }
-
-  const referralUrl = `${site.url}/?ref=${code}`;
-  const remaining = Math.max(
-    waitlistOffer.referralsForFreeSpot - standing.referrals,
-    0,
-  );
 
   return (
     <section className="relative overflow-hidden py-20 lg:py-24">
@@ -95,74 +56,30 @@ export default async function WelcomePage({
         </span>
 
         <h1 className="mt-6 font-display text-4xl font-extrabold sm:text-5xl">
-          Your founding spot is reserved
+          The studio is open
         </h1>
         <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
-          The studio is open. Create your account with this email address and
-          your ${waitlistOffer.monthlyPrice}/mo founding rate comes with it.
-          {!standing.confirmed ? (
-            <>
-              {" "}
-              Open the confirm link in your email so referrals start counting.
-            </>
-          ) : null}
+          Thank you for waiting with us. Create your account and your first
+          book is free: written end to end and readable in full. When you are
+          ready to export and sell, Pro starts at ${DEFAULT_TIER.price}/mo for{" "}
+          {DEFAULT_TIER.credits} credits.
         </p>
 
-        <div className="mt-10 grid gap-4 sm:grid-cols-3">
-          {[
-            { value: `#${standing.position}`, label: "Your position" },
-            {
-              value: `${standing.bonusCredits}`,
-              label: "Bonus credits waiting",
-            },
-            { value: `${standing.spotsLeft}`, label: "Spots still open" },
-          ].map((stat) => (
-            <div
-              key={stat.label}
-              className="rounded-2xl border border-border bg-background p-5 shadow-sm"
-            >
-              <p className="font-display text-3xl font-extrabold text-primary">
-                {stat.value}
-              </p>
-              <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {stat.label}
-              </p>
-            </div>
-          ))}
-        </div>
-
-        <div className="mt-10 rounded-3xl border border-border bg-surface-warm p-8 text-left">
-          <h2 className="font-display text-xl font-extrabold">
-            Move up the queue
-          </h2>
-          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            Every person who joins with your link and confirms their email moves
-            you up {waitlistOffer.referralJump} places and adds{" "}
-            {waitlistOffer.referralCredits} bonus credits.{" "}
-            {standing.freeSpotEarned
-              ? "You have earned a free founding year."
-              : `${remaining} more and your first year is free.`}
-          </p>
-
-          <div className="mt-5">
-            <ReferralLink url={referralUrl} />
-          </div>
-
-          <p className="mt-4 text-sm font-semibold">
-            {standing.referrals} confirmed invites so far
-          </p>
-        </div>
-
-        <div className="mt-12">
+        <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <ButtonLink href="/signup" size="lg">
             Create your account
           </ButtonLink>
+          <Link href="/pricing" className="text-sm font-semibold underline-offset-4 hover:underline">
+            See pricing
+          </Link>
         </div>
 
-        <p className="mt-10 inline-flex items-center gap-2 text-sm text-muted-foreground">
-          <Mail className="size-4" aria-hidden="true" />
-          Nothing in your inbox yet? Check spam, then write to hello@
-          {site.domain}.
+        <p className="mt-10 text-sm text-muted-foreground">
+          A question? Write to{" "}
+          <a href={`mailto:${site.contactEmail}`} className="font-semibold text-foreground underline-offset-4 hover:underline">
+            {site.contactEmail}
+          </a>
+          .
         </p>
       </div>
     </section>

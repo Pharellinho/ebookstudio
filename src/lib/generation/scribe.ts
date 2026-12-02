@@ -48,8 +48,10 @@ ${catalog}`,
     formatSlug?: string;
     reason?: string;
   };
+  /* Scribe writes ebooks only: a coloring idea suggested back as the
+     coloring format would dead-end at book creation. */
   const format =
-    getFormat(String(parsed.formatSlug ?? "")) ??
+    EBOOK_FORMATS.find((item) => item.slug === String(parsed.formatSlug ?? "")) ??
     getFormat("lead-magnet") ??
     EBOOK_FORMATS[0];
 

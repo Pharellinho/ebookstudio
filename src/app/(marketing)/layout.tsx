@@ -1,5 +1,6 @@
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
+import { AuthStateSync } from "./auth-state";
 
 export default function MarketingLayout({
   children,
@@ -14,6 +15,7 @@ export default function MarketingLayout({
       >
         Skip to content
       </a>
+      <AuthStateSync />
       <SiteHeader />
       <main id="main" className="flex-1">
         {children}

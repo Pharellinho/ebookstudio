@@ -17,6 +17,7 @@ import {
 import { joinParagraphs, splitParagraphs } from "@/lib/paragraphs";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { originAllowed } from "@/lib/request-origin";
+import { loadBilling } from "@/lib/billing/subscription";
 
 type Params = { params: Promise<{ id: string; chapterId: string }> };
 
@@ -100,6 +101,10 @@ export async function POST(request: Request, { params }: Params) {
   /* ---- Rewrite ---- */
   if (!openaiConfigured()) {
     return NextResponse.json({ error: "openai_not_configured" }, { status: 503 });
+  }
+  // A model call on demand: a Pro feature (no screen offers it yet).
+  if ((await loadBilling(userId)).plan !== "pro") {
+    return NextResponse.json({ error: "upgrade_required" }, { status: 402 });
   }
 
   /* Counted only once the request is going to do real work, like the

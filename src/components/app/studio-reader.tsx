@@ -1,11 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, BookImage, Palette, PenLine } from "lucide-react";
 import { BookCardActions } from "@/components/app/book-card-actions";
-import { ChapterEditor } from "@/components/app/chapter-editor";
-import { ResumeIdeaLink } from "@/components/app/resume-idea-link";
+import {
+  ChapterEditor,
+  flushChapterSaves,
+  hasUnsavedChapters,
+} from "@/components/app/chapter-editor";
 import { ThemePicker } from "@/components/app/theme-picker";
 import { CoverStudio, type CoverState } from "@/components/app/cover-studio";
 import type { BookDesign, BookTheme } from "@/lib/book-design";
@@ -16,6 +20,8 @@ type Chapter = {
   position: number;
   title: string;
   body: string;
+  /** The chapter's version on the server, which the editor's saves build on. */
+  updatedAt: string;
 };
 
 export function StudioReader({
@@ -29,6 +35,7 @@ export function StudioReader({
   initialThemeId,
   cover,
   chapters,
+  freePlan = false,
 }: {
   bookId: string;
   title: string;
@@ -43,7 +50,17 @@ export function StudioReader({
   initialThemeId: string;
   cover: CoverState;
   chapters: Chapter[];
+  /** Free accounts read on screen; exports start with a plan. */
+  freePlan?: boolean;
 }) {
+  const router = useRouter();
+  /* Browser Back/Forward reuses the page as it was first rendered, edits
+     and covers made since included out. Ask the server for the current
+     state on every visit; the page re-keys itself when anything changed. */
+  useEffect(() => {
+    router.refresh();
+  }, [router]);
+
   /* The cover tab edits the title live; the header follows. */
   const [bookTitle, setBookTitle] = useState(title);
   const [active, setActive] = useState(0);
@@ -60,6 +77,38 @@ export function StudioReader({
   const [bodies, setBodies] = useState<Record<string, string>>(() =>
     Object.fromEntries(chapters.map((item) => [item.id, item.body])),
   );
+  /* And the version each of those copies is, so a save never overwrites a newer one. */
+  const [versions, setVersions] = useState<Record<string, string | null>>(() =>
+    Object.fromEntries(chapters.map((item) => [item.id, item.updatedAt])),
+  );
+
+  /* The preview is read from the database. An edit still inside the save
+     pause would be missing from it, so it is sent first, and the preview
+     opens once the server has it. */
+  const previewHref = `/studio/${bookId}/preview`;
+  const [leaving, setLeaving] = useState(false);
+  const [previewWarning, setPreviewWarning] = useState<string | null>(null);
+
+  async function openPreview(event: MouseEvent<HTMLAnchorElement>) {
+    // A new tab or window, or nothing waiting: the plain link does the job.
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (!hasUnsavedChapters(bookId)) return;
+    event.preventDefault();
+    if (leaving) return;
+    setLeaving(true);
+    setPreviewWarning(null);
+    const outcome = await flushChapterSaves(bookId);
+    setLeaving(false);
+    if (outcome === "saved") {
+      router.push(previewHref);
+      return;
+    }
+    setPreviewWarning(
+      outcome === "timeout"
+        ? "Your latest edits are still saving, so the preview would show the older text."
+        : "Your latest edits could not be saved yet, so the preview would show the older text.",
+    );
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -86,6 +135,24 @@ export function StudioReader({
           <BookCardActions bookId={bookId} title={bookTitle} redirectTo="/books" />
         </div>
       </div>
+
+      {status !== "ready" ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/30 bg-primary-soft px-4 py-3 text-sm"
+        >
+          <span className="font-medium">
+            Scribe hasn&apos;t finished this book yet. Pick it up where it stopped.
+          </span>
+          <Link
+            href={`/create?resume=${bookId}`}
+            className="inline-flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong"
+          >
+            Continue writing
+            <ArrowRight className="size-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-[240px_1fr]">
         <aside className="h-fit rounded-2xl border-2 border-border bg-background p-3 lg:sticky lg:top-6">
@@ -164,14 +231,27 @@ export function StudioReader({
                 Theme
               </button>
               <Link
-                href={`/studio/${bookId}/preview`}
+                href={previewHref}
+                onClick={(event) => void openPreview(event)}
+                aria-busy={leaving}
                 className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-extrabold text-on-primary hover:bg-primary-strong"
               >
-                Preview the book
+                {leaving ? "Saving…" : "Preview the book"}
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Link>
             </div>
           </div>
+          {previewWarning ? (
+            <p role="alert" className="mt-3 text-right text-xs text-destructive">
+              {previewWarning}{" "}
+              <Link
+                href={previewHref}
+                className="font-semibold underline underline-offset-2"
+              >
+                Open the preview anyway
+              </Link>
+            </p>
+          ) : null}
 
           <div className="mt-5">
             <h2 className="font-display text-2xl font-bold">
@@ -220,9 +300,11 @@ export function StudioReader({
                   bookId={bookId}
                   chapterId={chapter.id}
                   markdown={bodies[chapter.id] ?? chapter.body}
-                  onSaved={(chapterId, markdown) =>
-                    setBodies((prev) => ({ ...prev, [chapterId]: markdown }))
-                  }
+                  version={versions[chapter.id] ?? chapter.updatedAt}
+                  onSaved={(chapterId, markdown, version) => {
+                    setBodies((prev) => ({ ...prev, [chapterId]: markdown }));
+                    setVersions((prev) => ({ ...prev, [chapterId]: version }));
+                  }}
                   onDraft={(chapterId, markdown) =>
                     setDrafts((prev) => ({ ...prev, [chapterId]: markdown }))
                   }
@@ -234,28 +316,24 @@ export function StudioReader({
         </article>
       </div>
 
-      <div className="rounded-2xl border-2 border-dashed border-primary/50 bg-primary-soft/50 p-6">
-        <p className="font-display text-base font-semibold text-primary-strong">
-          Preview is free — download comes with Pro
-        </p>
-        <p className="mt-2 text-sm text-muted-foreground">
-          PDF / EPUB export and cover polish come next.
-        </p>
-        <div className="mt-4 flex flex-wrap gap-4 text-sm font-semibold">
-          <ResumeIdeaLink
-            idea={idea}
-            className="text-primary underline-offset-4 hover:underline"
-          >
-            Generate another
-          </ResumeIdeaLink>
-          <Link
-            href={`/studio/${bookId}`}
-            className="text-muted-foreground underline-offset-4 hover:underline"
-          >
-            Refresh
-          </Link>
+      {freePlan ? (
+        <div className="rounded-2xl border-2 border-dashed border-primary/50 bg-primary-soft/50 p-6">
+          <p className="font-display text-base font-semibold text-primary-strong">
+            Reading is free. Downloads come with the Studio plan.
+          </p>
+          <p className="mt-2 text-sm text-muted-foreground">
+            With a plan, the PDF, EPUB, Word and Amazon KDP files are one click away, ready to sell.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-4 text-sm font-semibold">
+            <Link
+              href="/pricing"
+              className="text-primary underline-offset-4 hover:underline"
+            >
+              See the plans
+            </Link>
+          </div>
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }

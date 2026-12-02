@@ -34,3 +34,22 @@ export function takeHandoffIdea(): string | null {
     return null;
   }
 }
+
+/** Reads the pending idea without clearing it (ScribeFlow takes it later). */
+export function peekHandoffIdea(): string | null {
+  try {
+    const value = window.sessionStorage.getItem(STORAGE_KEY)?.trim();
+    return value ? value.slice(0, IDEA_MAX_LENGTH) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Drops the pending idea, when the user chooses not to use it. */
+export function clearHandoffIdea() {
+  try {
+    window.sessionStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}

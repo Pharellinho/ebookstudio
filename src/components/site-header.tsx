@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { Show, SignInButton, UserButton } from "@clerk/nextjs";
 import { ArrowRight, Menu, X } from "lucide-react";
 import { Logo } from "@/components/logo";
 
@@ -9,6 +8,23 @@ const links = [
   { label: "Pricing", href: "/pricing" },
   { label: "FAQ", href: "/#faq" },
 ];
+
+/* Signed in or not is decided in the browser, not on the server: Clerk's
+   server <Show> reads the request, which made every marketing page render
+   on demand instead of being served as static HTML. The page is built once
+   in its signed-out form, and the `data-auth` attribute on <html> (set
+   before first paint by the root layout's script, then kept right by
+   AuthStateSync) swaps the two variants with CSS. */
+
+/** Hidden once the reader is known to be signed in. */
+export const SIGNED_OUT_ONLY = "[[data-auth=in]_&]:hidden";
+
+/* The landing's sections (/#…) are for visitors: a signed-in user asking
+   for "/" is sent to the studio, so those links would land them there
+   instead. They only show to signed-out readers. */
+export function landingOnly(href: string): string {
+  return href.startsWith("/#") ? SIGNED_OUT_ONLY : "";
+}
 
 export function SiteHeader() {
   return (
@@ -21,7 +37,7 @@ export function SiteHeader() {
             <Link
               key={link.href}
               href={link.href}
-              className="text-sm font-medium text-muted-foreground transition-colors duration-200 hover:text-foreground"
+              className={`text-sm font-medium text-muted-foreground transition-colors duration-200 hover:text-foreground ${landingOnly(link.href)}`}
             >
               {link.label}
             </Link>
@@ -29,39 +45,33 @@ export function SiteHeader() {
         </nav>
 
         <div className="flex items-center gap-2 sm:gap-3">
-          <Show when="signed-out">
-            <SignInButton mode="redirect" forceRedirectUrl="/dashboard">
-              <button
-                type="button"
-                className="hidden cursor-pointer text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground sm:inline"
-              >
-                Log in
-              </button>
-            </SignInButton>
-            <Link
-              href="/signup"
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-foreground px-4 py-2 text-sm font-semibold text-background transition-colors duration-200 hover:bg-foreground/85"
-            >
-              Start writing
-              <ArrowRight className="size-3.5" aria-hidden="true" />
-            </Link>
-          </Show>
+          {/* A plain link, not SignInButton: the button hands Clerk the
+              current page as redirect_url, which sent people back to the
+              landing after logging in instead of into the studio. */}
+          <Link
+            href="/login"
+            className="hidden cursor-pointer text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground sm:inline [[data-auth=in]_&]:hidden"
+          >
+            Log in
+          </Link>
+          <Link
+            href="/signup"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-foreground px-4 py-2 text-sm font-semibold text-background transition-colors duration-200 hover:bg-foreground/85 [[data-auth=in]_&]:hidden"
+          >
+            Start writing
+            <ArrowRight className="size-3.5" aria-hidden="true" />
+          </Link>
 
-          <Show when="signed-in">
-            <Link
-              href="/dashboard"
-              className="hidden text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground sm:inline"
-            >
-              Studio
-            </Link>
-            <UserButton
-              appearance={{
-                elements: {
-                  avatarBox: "size-8 border-2 border-foreground",
-                },
-              }}
-            />
-          </Show>
+          {/* No avatar out here: the account menu and sign-out live in the
+              studio sidebar. A signed-in reader of a public page gets one
+              way back in. */}
+          <Link
+            href="/dashboard"
+            className="hidden shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-foreground px-4 py-2 text-sm font-semibold text-background transition-colors duration-200 hover:bg-foreground/85 [[data-auth=in]_&]:inline-flex"
+          >
+            Open studio
+            <ArrowRight className="size-3.5" aria-hidden="true" />
+          </Link>
 
           <details className="group relative md:hidden">
             <summary
@@ -79,27 +89,23 @@ export function SiteHeader() {
                 <Link
                   key={link.href}
                   href={link.href}
-                  className="block rounded-lg px-3 py-2.5 text-sm font-medium text-muted-foreground transition-colors duration-200 hover:bg-muted hover:text-foreground"
+                  className={`block rounded-lg px-3 py-2.5 text-sm font-medium text-muted-foreground transition-colors duration-200 hover:bg-muted hover:text-foreground ${landingOnly(link.href)}`}
                 >
                   {link.label}
                 </Link>
               ))}
-              <Show when="signed-out">
-                <Link
-                  href="/login"
-                  className="block rounded-lg px-3 py-2.5 text-sm font-semibold text-foreground"
-                >
-                  Log in
-                </Link>
-              </Show>
-              <Show when="signed-in">
-                <Link
-                  href="/dashboard"
-                  className="block rounded-lg px-3 py-2.5 text-sm font-semibold text-foreground"
-                >
-                  Studio
-                </Link>
-              </Show>
+              <Link
+                href="/login"
+                className="block rounded-lg px-3 py-2.5 text-sm font-semibold text-foreground [[data-auth=in]_&]:hidden"
+              >
+                Log in
+              </Link>
+              <Link
+                href="/dashboard"
+                className="hidden rounded-lg px-3 py-2.5 text-sm font-semibold text-foreground [[data-auth=in]_&]:block"
+              >
+                Open studio
+              </Link>
             </nav>
           </details>
         </div>

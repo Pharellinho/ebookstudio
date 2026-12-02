@@ -1,17 +1,20 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { auth } from "@clerk/nextjs/server";
-import { deleteBookForUser, getBookForUser, listChapters, updateBook } from "@/lib/books";
+import { deleteBookForUser, getBookForUser, isRunStale, listChapters, updateBook } from "@/lib/books";
 import { resolveTheme, themesForFormat } from "@/lib/book-design";
 import { COVER_AUTHOR_MAX } from "@/lib/cover-rules";
 import { originAllowed } from "@/lib/request-origin";
 import { parseOutline } from "@/lib/outline";
 import { parseColoringSettings } from "@/lib/coloring";
+import { listPages } from "@/lib/coloring-pages";
+import { markPaidBookDeleted, refundCredits, sealFreeBook } from "@/lib/billing/credits";
+import { removeBookExports } from "@/lib/export/delivery";
 
 type Params = { params: Promise<{ id: string }> };
 
-/* Same definition of "still running" as the generate route: a book that has
-   not been touched for this long is a dead run, and deleting it is safe. */
-const STALE_AFTER_MS = 5 * 60 * 1000;
+/* How long a coloring page's drawing may still be alive: the draw route's
+   maxDuration (300 s) plus a margin, as in coloring-pages.ts. */
+const COLORING_DRAW_WINDOW_MS = 6 * 60 * 1000;
 
 export async function GET(_request: Request, { params }: Params) {
   const { userId } = await auth();
@@ -26,6 +29,12 @@ export async function GET(_request: Request, { params }: Params) {
   }
 
   const chapters = await listChapters(book.id);
+  /* Still being written right now (by any tab, or by a run finishing the
+     chapter it holds), by the same definition the generate route uses. The
+     writing page polls this while a run it does not hold is going on. */
+  const running =
+    ((book.status === "outlining" || book.status === "writing") && !isRunStale(book.updated_at)) ||
+    chapters.some((chapter) => chapter.status === "writing" && !isRunStale(chapter.updated_at));
 
   return NextResponse.json({
     book: {
@@ -35,6 +44,7 @@ export async function GET(_request: Request, { params }: Params) {
       title: book.title,
       subtitle: book.subtitle,
       status: book.status,
+      running: book.format_slug === "coloring-book" ? false : running,
       outline: book.outline,
       coverUrl: book.cover_url,
       error: book.error,
@@ -69,13 +79,56 @@ export async function DELETE(request: Request, { params }: Params) {
   }
 
   /* A generation in flight would keep writing into rows that no longer
-     exist. The client has to stop it first. */
+     exist, and a picture being drawn would be paid for and dropped. The
+     client has to stop it first. */
+  const coloring = book.format_slug === "coloring-book";
   const running = book.status === "outlining" || book.status === "writing";
-  const lastTouch = Date.parse(book.updated_at);
-  const stalled =
-    !Number.isFinite(lastTouch) || Date.now() - lastTouch > STALE_AFTER_MS;
-  if (running && !stalled) {
+  const pages = coloring ? await listPages(book.id).catch(() => null) : null;
+  if (coloring) {
+    /* A coloring book stays "writing" for as long as it has pages left to
+       draw, and its draws never beat a heartbeat on the book (one picture
+       can take minutes). What says a picture is on its way is a page being
+       drawn; listPages lets go of one whose request died. Without the
+       pages to look at, the book's own last write decides, with the same
+       margin the draw route gives a dead drawing. */
+    const drawing = pages
+      ? pages.some((page) => page.status === "drawing")
+      : running && Date.now() - Date.parse(book.updated_at) < COLORING_DRAW_WINDOW_MS;
+    if (drawing) return NextResponse.json({ error: "generating" }, { status: 409 });
+  } else if (running && !isRunStale(book.updated_at)) {
+    /* Same definition of "still running" as the generate route: a run that
+       has missed its heartbeats is dead, and deleting the book is safe. */
     return NextResponse.json({ error: "generating" }, { status: 409 });
+  }
+
+  /* Credits paid for a book that never produced anything (no finished
+     chapter, no drawn page) come back when it is deleted. Anything already
+     written or drawn was paid to OpenAI and stays paid. The free book is
+     never given back. Only what the author cannot undo decides it:
+     - an ebook: the chapter's status, never its text. An author can empty
+       every chapter in the studio, but a chapter Scribe wrote stays "ready"
+       (see syncOutlineChapters), so a book that was written, exported and
+       emptied does not come back free;
+     - a coloring book: whether any page was ever drawn. Pages can leave the
+       plan with their pictures, so the pictures left today are not enough;
+       the book leaves "draft" for good at its first drawing. */
+  let nothingMade = false;
+  if (book.credit_op && (book.credits_charged ?? 0) > 0) {
+    if (coloring) {
+      nothingMade =
+        book.status === "draft" && pages !== null && !pages.some((page) => page.image_path);
+    } else {
+      /* Generation never started: its chapter rows are only created by the
+         first generate call. Once Scribe has started, text may have streamed
+         to the page even if no chapter was saved "ready" (a Stop mid-chapter),
+         so that book is no longer "nothing made". */
+      const chapters = await listChapters(book.id);
+      nothingMade = chapters.length === 0;
+    }
+    /* A cover was drawn for it (the welcome cover is drawn alongside the
+       first chapter): that image was paid to OpenAI, so the book is not
+       "nothing made", or covers could be farmed by create-then-delete. */
+    if ((book.cover_candidates ?? []).length > 0 || book.cover_url) nothingMade = false;
   }
 
   const deleted = await deleteBookForUser(book.id, userId);
@@ -83,11 +136,29 @@ export async function DELETE(request: Request, { params }: Params) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
 
-  return NextResponse.json({ deleted: true, id: book.id });
+  let refunded = 0;
+  if (nothingMade && book.credit_op) {
+    // What actually came back: 0 if those credits expired with a past cycle.
+    refunded = await refundCredits(userId, book.credit_op, "book_deleted_unwritten").catch((error) => {
+      console.error("refund on delete failed", error);
+      return 0;
+    });
+  } else if (book.credit_op) {
+    // The charge is kept: its request can never make another book.
+    await markPaidBookDeleted(userId, book.credit_op);
+  }
+  // The free book's request can never claim it again either.
+  if (!book.credit_op && book.request_id) await sealFreeBook(userId, book.request_id);
+
+  // Its downloadable exports go too: nothing can reach them any more.
+  after(() => removeBookExports(userId, book.id));
+
+  return NextResponse.json({ deleted: true, id: book.id, refunded });
 }
 
 /**
  * PATCH { theme?, title?, subtitle?, cover_author?, outline?, settings? }
+ * (outline and settings: coloring books only)
  * Cheap, text-only edits the studio makes while the author types. None of
  * them touch a model. The accent column follows the theme so anything that
  * reads only `accent` stays right.
@@ -148,6 +219,15 @@ export async function PATCH(request: Request, { params }: Params) {
     }
     patch.cover_author = input.cover_author.trim() || null;
     echo.cover_author = patch.cover_author;
+  }
+  /* The plan and the settings belong to coloring books, whose pages are
+     drawn one by one (and whose plan is edited while they are drawn). An
+     ebook's outline is fixed once the book is paid for: a new outline on an
+     ebook followed by "generate" would be a whole new book, written for free
+     over the old one. */
+  const coloring = book.format_slug === "coloring-book";
+  if ((input.outline !== undefined || input.settings !== undefined) && !coloring) {
+    return NextResponse.json({ error: "not_a_coloring_book" }, { status: 400 });
   }
   if (input.outline !== undefined) {
     // The plan of a coloring book, edited page by page. Same bounds as at creation.

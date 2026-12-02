@@ -144,11 +144,15 @@ export function BookBlocks({
         design.align === "justify"
           ? "text-justify hyphens-auto [&>[data-kind=p]+[data-kind=p]>p]:indent-6"
           : "text-left [&>[data-kind=p]+[data-kind=p]>p]:mt-4",
+        /* A paragraph piece carried over from the block before it is the
+           same paragraph: no indent, no gap. One attribute more than the
+           rules above, so it wins whatever order the CSS comes out in. */
+        "[&>[data-kind=p]+[data-kind=p][data-continued]>p]:mt-0 [&>[data-kind=p]+[data-kind=p][data-continued]>p]:indent-0",
         className,
       )}
     >
       {blocks.map((block, index) => (
-        <div key={index} data-kind={block.kind} data-block={index}>
+        <div key={index} data-kind={block.kind} data-block={index} data-continued={block.continued ? "" : undefined}>
           <Markdown
             remarkPlugins={[remarkGfm]}
             components={{
@@ -305,6 +309,8 @@ export type OpenerBleed = {
   padTop: string;
   /** Restores a shallower top padding inside the compact band. */
   padTopCompact: string;
+  /** Bottom padding of the compact band; "pb-5" when not given. */
+  padBottomCompact?: string;
 };
 
 /** The tall preview page: responsive, like the page around it. */
@@ -357,7 +363,7 @@ export function Opener({
     // Compact band: dense, commercial, straight to the point.
     return (
       <div
-        className={cn(bleed.x, bleed.top, bleed.padTopCompact, "pb-5", onAccent)}
+        className={cn(bleed.x, bleed.top, bleed.padTopCompact, bleed.padBottomCompact ?? "pb-5", onAccent)}
         style={{ backgroundColor: accent }}
       >
         <p className="text-[0.66rem] font-bold uppercase tracking-[0.26em] opacity-75">Chapter {number}</p>

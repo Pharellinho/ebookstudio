@@ -9,6 +9,7 @@ import {
   type BookOutline,
 } from "@/lib/generation/prompts";
 import { GENERATION_MODEL, getOpenAI, sampling, logUsage } from "@/lib/generation/openai";
+import { maxChaptersForFormat } from "@/lib/outline";
 
 function extractJsonObject(raw: string): unknown {
   const trimmed = raw.trim();
@@ -62,9 +63,10 @@ export async function generateOutline(input: {
   return {
     title: String(parsed.title).trim(),
     subtitle: String(parsed.subtitle ?? "").trim(),
-    // A model that ignores the requested count must not turn into a bill.
+    /* A model that ignores the requested count must not turn into a bill,
+       nor into an outline the format's own ceiling would refuse. */
     chapters: parsed.chapters
-      .slice(0, MAX_OUTLINE_CHAPTERS)
+      .slice(0, Math.min(MAX_OUTLINE_CHAPTERS, maxChaptersForFormat(input.formatSlug)))
       .map((chapter) => ({
         title: String(chapter.title).trim(),
         summary: String(chapter.summary).trim(),
@@ -149,6 +151,13 @@ export async function generateVerifiedOutline(input: {
   return { outline: second, problems, regenerated: true };
 }
 
+/* Ceiling on what one chapter may cost. Chapters aim at 400 to 1200 words
+   (about 1,600 tokens at most), and on the GPT-5 family the model's own
+   reasoning counts against this number too, so it is set far above a real
+   chapter: it only stops a runaway answer, which would also run past the
+   route's time limit and be lost after it was paid for. */
+const CHAPTER_MAX_TOKENS = 12_000;
+
 export async function* streamChapter(input: {
   idea: string;
   formatSlug: string;
@@ -169,6 +178,7 @@ export async function* streamChapter(input: {
     {
     model: GENERATION_MODEL,
     ...sampling(GENERATION_MODEL, 0.75),
+    max_completion_tokens: CHAPTER_MAX_TOKENS,
     stream: true,
     stream_options: { include_usage: true },
     messages: [
@@ -194,6 +204,10 @@ export async function* streamChapter(input: {
   for await (const chunk of stream) {
     const text = chunk.choices[0]?.delta?.content;
     if (text) yield text;
+    if (chunk.choices[0]?.finish_reason === "length") {
+      // Hit CHAPTER_MAX_TOKENS: the chapter ends mid-thought. Worth knowing.
+      console.warn(`chapter "${input.chapterTitle}" was cut at ${CHAPTER_MAX_TOKENS} tokens`);
+    }
     /* The last chunk carries the usage and no text. */
     if (chunk.usage) logUsage("chapter", GENERATION_MODEL, chunk.usage);
   }

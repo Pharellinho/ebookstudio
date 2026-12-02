@@ -2,10 +2,22 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronDown, Download, Folder as FolderIcon, Loader2, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Download,
+  Folder as FolderIcon,
+  ImageIcon,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { UpgradePanel } from "@/components/app/upgrade-panel";
 import { BookCardActions } from "@/components/app/book-card-actions";
-import { ColoringPages, type ColoringPageView } from "@/components/app/coloring-pages";
+import { ColoringPages, type ColoringPageView, type ColoringPagesControls } from "@/components/app/coloring-pages";
 import { CoverStudio, type CoverState } from "@/components/app/cover-studio";
 import { ColoringReader } from "@/components/book/coloring-reader";
 import {
@@ -21,6 +33,56 @@ import { cn } from "@/lib/cn";
 type Scene = { scene: string; detail: string };
 
 const SAVE_DELAY_MS = 1200;
+/* Browsers refuse a keepalive request past 64 KB in flight. */
+const KEEPALIVE_MAX_BYTES = 60_000;
+
+/* A plan as the server stores it (it trims every line), to compare plans. */
+function planKey(scenes: Scene[]): string {
+  return JSON.stringify(scenes.map((scene) => [scene.scene.trim(), scene.detail.trim()]));
+}
+
+/* The plan a tab left with before the server confirmed it, and the plans
+   the server could hold that came from this tab (see the arrival effect). */
+type Draft = { scenes: Scene[]; bases: string[] };
+
+function draftKey(bookId: string) {
+  return `coloring-plan-draft:${bookId}`;
+}
+
+function writeDraft(bookId: string, draft: Draft | null) {
+  try {
+    if (draft) window.sessionStorage.setItem(draftKey(bookId), JSON.stringify(draft));
+    else window.sessionStorage.removeItem(draftKey(bookId));
+  } catch {
+    // Storage blocked or full: the keepalive save still goes.
+  }
+}
+
+/* Read once, then forgotten: a draft only ever answers the very next visit. */
+function takeDraft(bookId: string): Draft | null {
+  try {
+    const raw = window.sessionStorage.getItem(draftKey(bookId));
+    if (!raw) return null;
+    window.sessionStorage.removeItem(draftKey(bookId));
+    const value = JSON.parse(raw) as { scenes?: unknown; bases?: unknown } | null;
+    if (!Array.isArray(value?.scenes) || !Array.isArray(value?.bases)) return null;
+    const scenes = value.scenes.filter(
+      (item): item is Scene =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof (item as Scene).scene === "string" &&
+        typeof (item as Scene).detail === "string",
+    );
+    if (scenes.length !== value.scenes.length) return null;
+    if (scenes.length < MIN_COLORING_PAGES || scenes.length > MAX_COLORING_PAGES) return null;
+    return {
+      scenes: scenes.map(({ scene, detail }) => ({ scene, detail })),
+      bases: value.bases.filter((base): base is string => typeof base === "string"),
+    };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The plan of a coloring book: one line per page, editable, saved on its
@@ -53,12 +115,20 @@ export function ColoringPlan({
   const [scenes, setScenes] = useState<Scene[]>(initial);
   /* Once pages exist the drawing grid is the main view and the plan folds up. */
   const [pages, setPages] = useState<ColoringPageView[]>(initialPages);
-  const [pagesKey, setPagesKey] = useState(0);
+  /* The grid, once mounted, takes synced rows through this instead of being
+     rebuilt: a rebuilt grid restarted paid drawing after a Stop. */
+  const gridRef = useRef<ColoringPagesControls | null>(null);
   const [planOpen, setPlanOpen] = useState(initialPages.length === 0);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const drawing = pages.length > 0;
-  const [allReady, setAllReady] = useState(pages.length > 0 && pages.every((page) => page.status === "ready" && !page.stale));
+  /* Worked out from the pages every time, as the server's pack does: every
+     page drawn. A page whose line changed since keeps its picture and its
+     "Plan changed" mark, and is flagged below instead of hiding the pack: a
+     page with no redraw left could never lose that mark, and the book could
+     never be downloaded again. */
+  const allReady = pages.length > 0 && pages.every((page) => page.status === "ready" && page.image_path);
+  const changedPages = pages.filter((page) => page.stale).length;
   const [blankVersos, setBlankVersos] = useState(Boolean(settings?.blankVersos));
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -70,38 +140,109 @@ export function ColoringPlan({
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<number | undefined>(undefined);
+  /* An edit no request has carried yet: waiting for its debounce, or for
+     its turn in the queue behind a slow save and sync. Sent on leaving,
+     never dropped. Cleared only when a request actually takes the list. */
+  const dirty = useRef(false);
   /* What the debounced save should send: always the newest list. */
   const latest = useRef(scenes);
   useEffect(() => {
     latest.current = scenes;
   }, [scenes]);
+  /* The plan the server is known to hold, and the ones sent but not yet
+     answered. A reload compares the server's plan with these to tell an
+     edit of this tab that arrived late from someone else's newer edit. */
+  const confirmed = useRef(planKey(initial));
+  const unanswered = useRef(new Set<string>());
+
+  /* Saves and syncs run one after the other: two saves in flight could land
+     in the wrong order, and two syncs would move the same rows at once. */
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  function enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const run = queue.current.then(work);
+    queue.current = run.catch(() => undefined);
+    return run;
+  }
 
   /* Save shortly after the last keystroke, as the chapter editor does. */
   function scheduleSave() {
     setSaveState("pending");
+    dirty.current = true;
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void save(), SAVE_DELAY_MS);
   }
 
-  async function save() {
+  /* A page with no title is refused by the server; say so instead of a
+     bare "Could not save", and never draw from the older saved plan. */
+  const missingTitle = scenes.some((scene) => !scene.scene.trim());
+
+  function save(): Promise<boolean> {
+    window.clearTimeout(timer.current);
+    return enqueue(() => saveNow(false));
+  }
+
+  /* `leaving`: the page is going away (tab closed or reloaded, another page
+     of the app). The request goes at once, outside the queue, which may
+     never get to it, and with keepalive so it outlives the page; the rows
+     are synced afterwards in the queue's own order, if the page is still
+     there to ask. */
+  async function saveNow(leaving: boolean): Promise<boolean> {
+    // Nothing new since the last request: a save queued twice, or a save already sent on leaving.
+    if (!dirty.current && !leaving) return true;
+    if (latest.current.some((scene) => !scene.scene.trim())) {
+      setSaveState("error");
+      return false;
+    }
+    dirty.current = false;
+    const sent = latest.current;
+    const key = planKey(sent);
+    unanswered.current.add(key);
     setSaveState("saving");
     try {
+      const body = JSON.stringify({
+        outline: {
+          title,
+          subtitle,
+          chapters: sent.map((scene) => ({ title: scene.scene, summary: scene.detail })),
+        },
+      });
       const res = await fetch(`/api/books/${bookId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          outline: {
-            title,
-            subtitle,
-            chapters: latest.current.map((scene) => ({ title: scene.scene, summary: scene.detail })),
-          },
-        }),
+        body,
+        keepalive: leaving && new Blob([body]).size <= KEEPALIVE_MAX_BYTES,
       });
-      setSaveState(res.ok ? "saved" : "error");
-      if (res.ok && latest.current.length > 0 && drawingRef.current) await syncPages();
+      if (res.ok) confirmed.current = key;
+      // A refused save is still owed: the next save, or leaving, sends it again.
+      else dirty.current = true;
+      setSaveState(res.ok ? (dirty.current ? "pending" : "saved") : "error");
+      if (res.ok && sent.length > 0 && drawingRef.current) {
+        if (leaving) void enqueue(syncPages);
+        else await syncPages();
+      }
+      return res.ok;
     } catch {
+      dirty.current = true;
       setSaveState("error");
+      return false;
+    } finally {
+      unanswered.current.delete(key);
     }
+  }
+
+  /* Resolves once nothing is waiting: an edit still in its debounce is sent
+     now, and every save and sync queued meanwhile has run. The grid waits
+     for it before drawing, so it never pays for a picture of a line the
+     plan is about to change, or of a page about to be removed. False when
+     the last sync failed: the rows may still hold lines the plan dropped. */
+  async function settle(): Promise<boolean> {
+    if (dirty.current) void save();
+    let tail: Promise<unknown>;
+    do {
+      tail = queue.current;
+      await tail;
+    } while (tail !== queue.current);
+    return !syncFailed.current;
   }
 
   const drawingRef = useRef(drawing);
@@ -109,12 +250,15 @@ export function ColoringPlan({
     drawingRef.current = drawing;
   }, [drawing]);
 
-  /* Rows follow the plan: new lines get a page, changed lines mark theirs
-     as needing a redraw. The grid is rebuilt so its queue sees them. */
+  /* Rows follow the plan: new lines get a page, removed lines lose theirs,
+     changed lines mark theirs as needing a redraw. The grid merges them in
+     place, so a running queue sees new pages and a stopped one stays put. */
+  const syncFailed = useRef(false);
   async function syncPages(): Promise<boolean> {
-    const res = await fetch(`/api/books/${bookId}/pages`, { method: "POST" });
-    const json = (await res.json().catch(() => null)) as { pages?: ColoringPageView[]; error?: string } | null;
-    if (!res.ok || !json?.pages) {
+    const res = await fetch(`/api/books/${bookId}/pages`, { method: "POST" }).catch(() => null);
+    const json = (await res?.json().catch(() => null)) as { pages?: ColoringPageView[]; error?: string } | null;
+    if (!res?.ok || !json?.pages) {
+      syncFailed.current = true;
       setStartError(
         json?.error === "pages_table_missing"
           ? "The pages table is missing in the database (migration 0013)."
@@ -122,8 +266,10 @@ export function ColoringPlan({
       );
       return false;
     }
-    setPages(json.pages);
-    setPagesKey((key) => key + 1);
+    syncFailed.current = false;
+    setStartError(null);
+    if (gridRef.current) gridRef.current.merge(json.pages);
+    else setPages(json.pages);
     return true;
   }
 
@@ -132,8 +278,16 @@ export function ColoringPlan({
     setStarting(true);
     setStartError(null);
     window.clearTimeout(timer.current);
-    if (saveState !== "saved") await save();
-    const ok = await syncPages();
+    if (saveState !== "saved" && !(await save())) {
+      setStarting(false);
+      setStartError(
+        missingTitle
+          ? "Every page needs a title before drawing starts."
+          : "Your latest changes could not be saved. Try again in a moment.",
+      );
+      return;
+    }
+    const ok = await enqueue(syncPages);
     setStarting(false);
     if (ok) {
       setPlanOpen(false);
@@ -176,16 +330,16 @@ export function ColoringPlan({
         const json = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(json?.error ?? "pack_failed");
       }
-      const blob = await res.blob();
-      const name = res.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "coloring-pack.zip";
-      const url = URL.createObjectURL(blob);
+      /* The server answers with a short-lived link to the file in storage
+         (too big for a function response); the link itself downloads it. */
+      const json = (await res.json().catch(() => null)) as { url?: string; pages?: number | null } | null;
+      if (!json?.url) throw new Error("pack_failed");
       const link = document.createElement("a");
-      link.href = url;
-      link.download = name;
+      link.href = json.url;
+      link.rel = "noopener";
       document.body.appendChild(link);
       link.click();
       link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       setExportError(
@@ -193,14 +347,79 @@ export function ColoringPlan({
           ? "Every page must be drawn before the pack can be made."
           : code === "upgrade_required"
             ? "The coloring pack comes with a plan. Upgrade to download it."
-            : "The pack could not be produced. Try again in a moment.",
+            : code === "rate_limited"
+              ? "You've reached 5 exports this hour. Try again in an hour."
+              : "The pack could not be produced. Try again in a moment.",
       );
     } finally {
       setExporting(false);
     }
   }
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  /* Leaving the page used to drop the last edit. Now, on leaving:
+     - an edit no request has carried yet is sent at once, with keepalive,
+       even when a save queued behind a slow sync was meant to carry it;
+     - a plan the server has not confirmed is also kept in this tab's
+       sessionStorage. A reload sends its request before the keepalive save
+       is done, so the reloaded page can be rendered from the older plan;
+       it then finds the newer one here (see the arrival effect below).
+     `beforeunload` comes before a reload's request; `pagehide` only after
+     the new page has been rendered, but it is the one mobile browsers
+     fire. Leaving for another page of the app runs the cleanup. */
+  useEffect(() => {
+    const leave = () => {
+      const unconfirmed = planKey(latest.current) !== confirmed.current;
+      writeDraft(
+        bookId,
+        unconfirmed ? { scenes: latest.current, bases: [confirmed.current, ...unanswered.current] } : null,
+      );
+      if (!dirty.current) return;
+      window.clearTimeout(timer.current);
+      void saveNow(true);
+    };
+    window.addEventListener("beforeunload", leave);
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("beforeunload", leave);
+      window.removeEventListener("pagehide", leave);
+      leave();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* On arrival:
+     - a plan this tab had not seen saved when it left comes back, but only
+       if the server still holds a plan this tab knew (its own older one).
+       Anything else means another tab saved since, and the server wins;
+     - otherwise, rows that do not match the saved plan (the tab closed
+       before its sync ran) are synced once.
+     The grid waits for both before drawing (`settle`). */
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (arrived.current) return;
+    arrived.current = true;
+    const draft = takeDraft(bookId);
+    const server = planKey(initial);
+    const rowsBehind =
+      initialPages.length > 0 &&
+      (initialPages.length !== initial.length ||
+        initialPages.some((page, index) => page.scene !== initial[index].scene || page.detail !== initial[index].detail));
+    if (draft && planKey(draft.scenes) !== server && draft.bases.includes(server)) {
+      // Through the queue, so the grid's first run waits for this plan and its sync.
+      void enqueue(async () => {
+        latest.current = draft.scenes;
+        setScenes(draft.scenes);
+        dirty.current = true;
+        const saved = await saveNow(false);
+        // Not saved (a page left without a title): the rows still follow the saved plan.
+        if (!saved && rowsBehind) await syncPages();
+        return saved;
+      });
+      return;
+    }
+    if (rowsBehind) void enqueue(syncPages);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function update(index: number, patch: Partial<Scene>) {
     setScenes((prev) => prev.map((scene, i) => (i === index ? { ...scene, ...patch } : scene)));
@@ -222,9 +441,9 @@ export function ColoringPlan({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        bookId,
         settings,
         title,
-        existing: latest.current.map((scene) => scene.scene),
         count,
       }),
     });
@@ -288,13 +507,19 @@ export function ColoringPlan({
         </div>
       </div>
 
+      {drawing && startError ? (
+        <p role="alert" className="rounded-xl border border-destructive/30 bg-background px-4 py-3 text-sm text-destructive">
+          {startError}
+        </p>
+      ) : null}
+
       {drawing ? (
         <ColoringPages
-          key={pagesKey}
           bookId={bookId}
           initial={pages}
-          onAllReady={() => setAllReady(true)}
           onPagesChange={setPages}
+          controlsRef={gridRef}
+          beforeStart={settle}
         />
       ) : null}
 
@@ -342,7 +567,7 @@ export function ColoringPlan({
           {!canExport ? (
             <UpgradePanel
               title="Download your coloring pack"
-              body="The pack — KDP paperback interior and print cover, printable PDF, every page as PNG, one folder per store — comes with a plan."
+              body="The pack — KDP paperback interior and print cover, printable PDF, every page as PNG, and a READ-ME that says what goes to which store — comes with a plan."
             />
           ) : null}
 
@@ -350,17 +575,20 @@ export function ColoringPlan({
             <p className="text-[10px] font-bold uppercase tracking-wide text-primary-strong">Next step</p>
             <p className="mt-1 font-display text-lg font-semibold">Download your coloring pack</p>
             <p className="mt-2 text-sm text-muted-foreground">
-              One download, one folder per store. A READ-ME inside says what to upload where.
+              One download, every file once. A READ-ME inside says what to upload to which store.
             </p>
             <ul className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
               {[
-                { name: "Amazon KDP", files: "Paperback interior and print cover PDFs, cover" },
-                { name: "Etsy", files: "Printable PDF, cover, every page as PNG" },
-                { name: "Gumroad", files: "Printable PDF, cover, every page as PNG" },
-                { name: "Your own site", files: "Printable PDF, cover, every page as PNG" },
+                { name: "Amazon KDP", files: "Paperback interior and print cover PDFs", Icon: FolderIcon },
+                {
+                  name: "Printables",
+                  files: "For Etsy, Gumroad or your own site: printable PDF, every page as PNG",
+                  Icon: FolderIcon,
+                },
+                { name: "Cover", files: "The front cover as an image, for every store listing", Icon: ImageIcon },
               ].map((folder) => (
                 <li key={folder.name} className="flex items-start gap-2.5 rounded-xl border border-border bg-background px-3.5 py-2.5">
-                  <FolderIcon className="mt-0.5 size-4 shrink-0 text-primary-strong" aria-hidden="true" />
+                  <folder.Icon className="mt-0.5 size-4 shrink-0 text-primary-strong" aria-hidden="true" />
                   <span>
                     <span className="font-semibold">{folder.name}</span>
                     <span className="block text-xs text-muted-foreground">{folder.files}</span>
@@ -368,6 +596,14 @@ export function ColoringPlan({
                 </li>
               ))}
             </ul>
+            {changedPages > 0 ? (
+              <p className="mt-3 flex items-start gap-1.5 text-xs font-semibold text-primary-strong">
+                <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                {changedPages === 1
+                  ? "One page still shows a picture drawn before its line changed (marked “Plan changed” above). Redraw it first, or download the pack as it is."
+                  : `${changedPages} pages still show a picture drawn before their line changed (marked “Plan changed” above). Redraw them first, or download the pack as it is.`}
+              </p>
+            ) : null}
             <p className="mt-3 text-xs text-muted-foreground">
               {pages.length + (blankVersos ? pages.length : 0) + 2 >= 24
                 ? `${pages.length + (blankVersos ? pages.length : 0) + 2} interior pages: the paperback interior for KDP is included.`
@@ -423,7 +659,13 @@ export function ColoringPlan({
             ) : saveState === "saved" ? (
               <Check className="size-3.5 text-emerald-700" aria-hidden="true" />
             ) : null}
-            {saveState === "saved" ? "Saved" : saveState === "error" ? "Could not save" : "Saving…"}
+            {saveState === "saved"
+              ? "Saved"
+              : saveState === "error"
+                ? missingTitle
+                  ? "Give every page a title to save"
+                  : "Could not save"
+                : "Saving…"}
           </span>
         </div>
 

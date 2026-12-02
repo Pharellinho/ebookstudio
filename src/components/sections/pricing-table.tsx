@@ -1,19 +1,27 @@
 import Link from "next/link";
 import { ArrowRight, Check, CreditCard, ShieldCheck, Zap } from "lucide-react";
-import { freeFeatures, pricingTiers, proFeatures } from "@/lib/content";
-import { pricing } from "@/lib/site";
-import { cn } from "@/lib/cn";
+import { freeFeatures, proFeatures } from "@/lib/content";
+import { DEFAULT_TIER } from "@/lib/billing/plans";
+import { ProTierPicker } from "@/components/sections/pro-tier-picker";
 
-/* The free column signs people up for their free book; a paid column goes
-   to /upgrade, which asks for a sign-in if needed and then opens the
-   Stripe checkout for that plan. */
+/* The free column signs people up for their free book; the Pro column goes
+   to /upgrade with the chosen credit tier, which asks for a sign-in if
+   needed and then opens the Stripe checkout for that tier. */
 const SIGNUP_LABEL = "Start free — your first book is on us";
-const PLAN_SLUGS: Record<string, string> = { Studio: "studio", "Studio Plus": "studio_plus" };
 const FREE_LINE =
   "Your first book is free. You only pay when you're ready to export and sell it.";
 
-/** A sample copy price, used only for the "quick math" paragraph on /pricing. */
-const SAMPLE_COPY_PRICE = 14.99;
+/* The "quick math" paragraph on /pricing, on the same terms as our KDP
+   royalty calculator: what the author keeps per copy, never the list price.
+   $9.99 is the top of Amazon's 70% band (above it KDP pays 35%), and Amazon
+   takes a delivery fee of $0.15 per MB, here for a 2 MB file. It used to
+   count the whole $14.99 list price as earnings, about three times what KDP
+   actually pays at that price. */
+const SAMPLE_COPY_PRICE = 9.99;
+const SAMPLE_ROYALTY_RATE = 0.7;
+const SAMPLE_DELIVERY_FEE = 2 * 0.15;
+const ROYALTY_PER_COPY = SAMPLE_COPY_PRICE * SAMPLE_ROYALTY_RATE - SAMPLE_DELIVERY_FEE;
+const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
 const trustBadges = [
   {
@@ -24,7 +32,7 @@ const trustBadges = [
   {
     icon: CreditCard,
     title: "Cancel anytime",
-    body: "No contracts and no lock-in. Downgrade or cancel in one click.",
+    body: "No contracts and no lock-in. Change tier or cancel from your account.",
   },
   {
     icon: ShieldCheck,
@@ -33,96 +41,58 @@ const trustBadges = [
   },
 ];
 
+function FeatureList({ items }: { items: readonly string[] }) {
+  return (
+    <ul className="mt-6 space-y-2.5">
+      {items.map((feature) => (
+        <li key={feature} className="flex items-start gap-2.5">
+          <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary-soft">
+            <Check className="size-3 text-primary-strong" aria-hidden="true" />
+          </span>
+          <span className="text-sm text-muted-foreground">{feature}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
- * The three plans, side by side. Shared by /pricing (full version, with the
- * trust badges and the quick math) and the landing page (`compact`, which
- * shows the columns and points to /pricing for the detail).
+ * Free and Pro, side by side. Pro is one plan in six credit tiers, picked
+ * in place. Shared by /pricing (full version, with the trust badges and the
+ * quick math) and the landing page (`compact`).
  */
 export function PricingTable({ compact = false }: { compact?: boolean }) {
-  const studio =
-    pricingTiers.find((tier) => tier.price === pricing.monthlyPrice) ??
-    pricingTiers[1];
-  const copiesToCover = Math.ceil(studio.price / SAMPLE_COPY_PRICE);
-  const leftAfterTen = Math.round(10 * SAMPLE_COPY_PRICE - studio.price);
+  const copiesToCover = Math.ceil(DEFAULT_TIER.price / ROYALTY_PER_COPY);
+  const leftAfterTen = Math.floor(10 * ROYALTY_PER_COPY - DEFAULT_TIER.price);
 
   return (
     <div>
-      <div className="grid gap-5 md:grid-cols-3 md:items-stretch">
-        {pricingTiers.map((tier) => {
-          const free = tier.price === 0;
-          const features = free ? freeFeatures : proFeatures;
-          return (
-            <div
-              key={tier.name}
-              className={cn(
-                "relative flex flex-col rounded-3xl border bg-background p-7",
-                tier.popular
-                  ? "border-primary shadow-lg"
-                  : "border-border shadow-sm",
-              )}
-            >
-              {tier.popular ? (
-                <span className="absolute -top-3 left-7 rounded-full bg-primary-soft px-3 py-1 text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-primary-strong">
-                  Most popular
-                </span>
-              ) : null}
+      <div className="mx-auto grid max-w-4xl gap-5 md:grid-cols-2 md:items-stretch">
+        <div className="relative flex flex-col rounded-3xl border border-border bg-background p-7 shadow-sm">
+          <p className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">Free</p>
+          <p className="mt-4 font-display text-4xl font-semibold tracking-[-0.03em]">Free</p>
+          <p className="mt-2 text-sm font-medium">No card required</p>
+          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+            One complete book. Read it all on screen; exports come with Pro.
+          </p>
+          <FeatureList items={freeFeatures} />
+          <Link
+            href="/signup"
+            className="mt-8 inline-flex w-full items-center justify-center gap-2 rounded-full border border-border bg-background px-5 py-3 text-center text-sm font-semibold tracking-tight text-foreground transition-colors duration-200 hover:border-foreground/30 hover:bg-surface-warm md:mt-auto"
+          >
+            {SIGNUP_LABEL}
+            <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
+          </Link>
+        </div>
 
-              <p className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                {tier.name}
-              </p>
-              <p className="mt-4 font-display text-4xl font-semibold tracking-[-0.03em]">
-                {free ? (
-                  "Free"
-                ) : (
-                  <>
-                    ${tier.price}
-                    <span className="text-base font-medium text-muted-foreground">
-                      /mo
-                    </span>
-                  </>
-                )}
-              </p>
-              <p className="mt-2 text-sm font-medium">
-                {free
-                  ? "No card required"
-                  : `${tier.credits} credits every month`}
-              </p>
-              <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                {tier.note}
-              </p>
-
-              <ul className="mt-6 space-y-2.5">
-                {features.map((feature) => (
-                  <li key={feature} className="flex items-start gap-2.5">
-                    <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary-soft">
-                      <Check
-                        className="size-3 text-primary-strong"
-                        aria-hidden="true"
-                      />
-                    </span>
-                    <span className="text-sm text-muted-foreground">
-                      {feature}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-
-              <Link
-                href={free ? "/signup" : `/upgrade?plan=${PLAN_SLUGS[tier.name] ?? "studio"}`}
-                prefetch={free ? undefined : false}
-                className={cn(
-                  "mt-8 inline-flex w-full items-center justify-center gap-2 rounded-full px-5 py-3 text-center text-sm font-semibold tracking-tight transition-colors duration-200",
-                  tier.popular
-                    ? "bg-foreground text-background hover:bg-foreground/85"
-                    : "border border-border bg-background text-foreground hover:border-foreground/30 hover:bg-surface-warm",
-                )}
-              >
-                {free ? SIGNUP_LABEL : `Get ${tier.name}`}
-                <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
-              </Link>
-            </div>
-          );
-        })}
+        <div className="relative flex flex-col rounded-3xl border border-primary bg-background p-7 shadow-lg">
+          <span className="absolute -top-3 left-7 rounded-full bg-primary-soft px-3 py-1 text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-primary-strong">
+            Every feature, your choice of credits
+          </span>
+          <p className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">Pro</p>
+          <ProTierPicker />
+          <FeatureList items={proFeatures} />
+        </div>
       </div>
 
       <p className="mx-auto mt-8 max-w-xl text-center text-sm leading-relaxed text-muted-foreground">
@@ -160,10 +130,19 @@ export function PricingTable({ compact = false }: { compact?: boolean }) {
           </div>
 
           <p className="mx-auto mt-8 max-w-2xl rounded-2xl bg-primary-soft px-6 py-4 text-center text-sm leading-relaxed text-foreground">
-            <span className="font-bold">Quick math:</span> at $
-            {SAMPLE_COPY_PRICE} a copy, {copiesToCover === 2 ? "two" : copiesToCover}{" "}
-            sales cover the {studio.name} plan. Ten sales leave roughly $
-            {leftAfterTen} after the subscription.
+            <span className="font-bold">Quick math:</span> a ${SAMPLE_COPY_PRICE} Kindle
+            ebook earns about ${ROYALTY_PER_COPY.toFixed(2)} a copy on Amazon
+            KDP&apos;s 70% royalty plan, after its delivery fee.{" "}
+            {(NUMBER_WORDS[copiesToCover] ?? String(copiesToCover)).replace(/^./, (letter) => letter.toUpperCase())}{" "}
+            sales cover Pro at ${DEFAULT_TIER.price}; ten leave about $
+            {leftAfterTen} after the subscription.{" "}
+            <Link
+              href="/tools/kdp-royalty-calculator"
+              className="font-semibold underline underline-offset-4"
+            >
+              Run your own numbers
+            </Link>
+            .
           </p>
         </>
       )}

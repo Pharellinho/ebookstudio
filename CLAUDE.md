@@ -73,37 +73,48 @@ not "an AI ebook generator". Current tagline: *Create once, get paid forever*.
 Any marketing copy you write must hold that line. Competitor reference is getebook.ai
 for UX only — never copy their visual identity.
 
-## State of the repo (as of 31 Aug 2026)
+## State of the repo (as of 2 Dec 2026)
 
-`main` is at `8b838b9`. Production still runs the **old marketing/waitlist structure**,
-so www.ebookstudioai.com does *not* show the new landing.
+`main` and `landing-live` are both at `eb24e06` on GitHub (unchanged since
+12 Nov), and Vercel production runs it: the relaunched landing, the signed-in
+studio, exports, coloring.
 
-The former uncommitted WIP now lives on the branch **`landing-live`**, pushed to
-GitHub: the route groups, the signed-in app, the generation pipeline and the
-relaunched landing. It builds clean. Nothing is merged into `main` yet.
+A large **uncommitted** change set sits on `landing-live` (about 85 files): the
+credits system and ~60 audited bug fixes. Nothing of it is deployed.
 
-The six issues listed here previously are fixed on that branch:
+**Credits model (uncommitted).** Plans are `free` | `pro`. Pro is one plan sold in
+six monthly tiers (`CREDIT_TIERS` in `src/lib/billing/plans.ts`: $29/300 … $99/2000).
+Every paid period RESETS the balance to the tier (no rollover). Upgrades are
+immediate and prorated (money and credits on the same clock); no self-serve
+downgrade. The free account gets one ebook, once (`free_book_used`). Every
+credit movement goes through the SQL functions of
+`supabase/migrations/0016_credits.sql` with a unique `op_key` (idempotent).
+Book prices live with each format in `src/lib/content.ts`; cover runs,
+coloring books and chapter rewrites carry PROPOSED prices awaiting Pharell.
 
-1. `/api/books/[id]/generate` now sets `export const maxDuration = 300`, which lands
-   in `functions-config-manifest.json` and is what Vercel reads. **If a deploy is
-   rejected for exceeding the plan limit, lower this number** — 60 is always allowed.
-2. Same route: a book whose `updated_at` has not moved for 5 minutes is treated as
-   stalled rather than busy, so a dead stream no longer locks it behind a permanent
-   409. `touchBook` beats once per finished chapter to keep that check honest.
-3. Same route: `checkRateLimit` now runs *after* the ownership and status checks, so
-   a 409 never costs one of the 6 attempts per hour.
-4. `POST /api/books` validates the client-supplied outline with `parseOutline`:
-   bounded title, subtitle and summary lengths, and 1 to `MAX_OUTLINE_CHAPTERS`
-   chapters. `generateOutline` caps the model's own output at the same ceiling.
-5. `replaceOutlineChapters` is now `syncOutlineChapters`: chapters that already hold
-   finished text survive a retry, and the route replays them instead of buying the
-   same chapter from OpenAI twice.
-6. `scribe-flow.tsx` holds an `AbortController` and aborts on unmount, so leaving the
-   page ends the request instead of stranding the book in `writing`.
+**Deploy order when this ships:** apply migrations `0016_credits.sql` and
+`0017_books_run_id.sql` to the production database first, then deploy the code.
+The old code cannot run against 0016 (it renames the paid plan values).
 
-Still open: `src/components/create-wizard.tsx` (393 lines, imported nowhere) is
-committed rather than deleted — it was never in git, so removing it unasked would
-have destroyed it. Empty leftover dir: `src/app/(marketing)/preview/`.
+**Known environment facts.**
+- Two Supabase projects. Production: `ekfudzlkvozrhibkmxox`. Test:
+  `ftiuahcdatcdknrqpoav` ("ebookstudio-dev", created 12 Nov 2026, migrations
+  0001–0017 applied, free plan). `npm run dev` uses the TEST project through
+  `.env.development.local` (git-ignored; overrides `.env.local` in dev only).
+  `npm run build` / `npm start` still read `.env.local` = PRODUCTION database.
+  Clerk differs too (dev `pk_test`, prod `pk_live`), so the same email has two
+  Clerk ids; with separate databases they no longer collide.
+- Both Supabase projects are on the FREE plan, which pauses a project after about
+  a week without activity. A paused production project breaks sign-in and the
+  whole signed-in app while the public pages still load. On 2 Dec 2026 both were
+  found paused (status INACTIVE).
+- Stripe keys are empty locally and absent on Vercel production.
+- Working folder since 2 Dec 2026: `~/Programmation/EbookAI` (outside iCloud).
+  The previous folder `~/Desktop/EbookAI` moved into iCloud Drive
+  (`iCloud Drive/Desktop/EbookAI`) when Desktop sync changed; it holds the same
+  uncommitted work as of 12 Nov 2026 and is kept untouched as a backup. Do not
+  work in it: iCloud creates `* 2` duplicates (including inside `.git`).
+- Older copy: `iCloud Drive/Desktop/EbookAI-copie-20sept` (the nested folder).
 
 ## Verifying work
 
