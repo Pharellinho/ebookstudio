@@ -4,13 +4,10 @@ import { BookCardActions, type DeleteNote } from "@/components/app/book-card-act
 import { PendingIdeaBanner } from "@/components/app/pending-idea-banner";
 import {
   BookOpen,
-  Clock,
   Layers,
   Lock,
   PenLine,
   Plus,
-  Trophy,
-  Zap,
 } from "lucide-react";
 import { getCurrentProfile } from "@/lib/auth/session";
 import { DEFAULT_TIER } from "@/lib/billing/plans";
@@ -57,33 +54,6 @@ export default async function DashboardPage() {
   const freeBookSpent = profile.billing.plan === "free" && profile.billing.freeBookUsed;
   /* No book yet and none ever made: a first visit, not a return. */
   const firstVisit = stats.totalBooks === 0 && !profile.billing.freeBookUsed;
-
-  const achievements = [
-    {
-      title: "First ebook",
-      body: "Created your first ebook",
-      icon: Trophy,
-      earned: stats.totalBooks >= 1,
-    },
-    {
-      title: "Publisher",
-      body: "Created 5+ ebooks",
-      icon: BookOpen,
-      earned: stats.totalBooks >= 5,
-    },
-    {
-      title: "Speedy creator",
-      body: "Finished a ready ebook",
-      icon: Zap,
-      earned: stats.readyBooks >= 1,
-    },
-    {
-      title: "Dedicated author",
-      body: "Wrote 5,000+ words",
-      icon: Clock,
-      earned: stats.wordsWritten >= 5000,
-    },
-  ];
 
   return (
     <div className="mx-auto flex min-h-full max-w-6xl flex-col gap-8 pb-4">
@@ -222,41 +192,6 @@ export default async function DashboardPage() {
         </div>
       </section>
 
-      <section className="mt-auto pt-10">
-        <h2 className="mb-4 font-display text-xl font-bold">
-          Your achievements
-        </h2>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {achievements.map((item) => {
-            const Icon = item.icon;
-            return (
-              <div
-                key={item.title}
-                className={`rounded-2xl border border-border/80 bg-background p-5 shadow-[0_4px_16px_rgba(0,0,0,0.03)] ${
-                  item.earned ? "ring-2 ring-primary/40" : "opacity-75"
-                }`}
-              >
-                <span
-                  className={`inline-flex size-10 items-center justify-center rounded-xl ${
-                    item.earned
-                      ? "bg-primary/20 text-primary-strong"
-                      : "bg-muted text-muted-foreground"
-                  }`}
-                >
-                  <Icon className="size-5" aria-hidden="true" />
-                </span>
-                <p className="mt-3 font-display text-sm font-bold">
-                  {item.title}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground">{item.body}</p>
-                <p className="mt-3 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
-                  {item.earned ? "Earned" : "Not earned yet"}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      </section>
     </div>
   );
 }

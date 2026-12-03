@@ -71,8 +71,38 @@ export function AppSidebar({
 
   return (
     <aside className="flex w-full shrink-0 flex-col border-b border-border/80 bg-background lg:h-full lg:w-[272px] lg:border-r lg:border-b-0">
-      <div className="px-5 py-5">
+      <div className="flex items-center justify-between gap-3 px-4 py-3 lg:px-5 lg:py-5">
         <Logo />
+        {/* Phones: the account controls live in this top bar; the desktop
+            sidebar keeps them at its bottom (hidden below lg). */}
+        <div className="flex items-center gap-2 lg:hidden">
+          {paid ? (
+            <Link
+              href="/account?tab=credits"
+              className="rounded-full bg-primary px-2.5 py-1 text-[11px] font-bold tabular-nums text-on-primary"
+            >
+              {`${shownCredits.toLocaleString("en-US")} credits`}
+            </Link>
+          ) : (
+            <UpgradeTrigger className="rounded-full bg-primary px-3 py-1 text-[11px] font-bold text-on-primary">
+              Upgrade
+            </UpgradeTrigger>
+          )}
+          <SignOutButton>
+            <button
+              type="button"
+              aria-label="Log out"
+              className="flex size-9 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <LogOut className="size-4" aria-hidden="true" />
+            </button>
+          </SignOutButton>
+          <UserButton
+            userProfileMode="navigation"
+            userProfileUrl="/account?tab=account"
+            appearance={{ elements: { avatarBox: "size-8 rounded-full" } }}
+          />
+        </div>
       </div>
 
       <div className="hidden px-4 lg:block">
@@ -119,7 +149,7 @@ export function AppSidebar({
       </div>
 
       <nav
-        className="mt-5 flex flex-1 flex-row gap-1 overflow-x-auto px-3 pb-3 lg:flex-col lg:overflow-visible lg:px-3 lg:pb-0"
+        className="flex flex-1 flex-row gap-1 overflow-x-auto px-3 pb-3 lg:mt-5 lg:flex-col lg:overflow-visible lg:px-3 lg:pb-0"
         aria-label="App"
       >
         {nav.map((item) => {
@@ -171,7 +201,7 @@ export function AppSidebar({
         })}
       </nav>
 
-      <div className="mt-auto space-y-1 border-t border-border/80 p-3">
+      <div className="mt-auto hidden space-y-1 border-t border-border/80 p-3 lg:block">
         <a
           href={`mailto:hello@ebookstudioai.com?subject=EbookStudio%20feedback`}
           className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
