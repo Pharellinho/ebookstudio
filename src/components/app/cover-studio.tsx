@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { Check, Loader2, Sparkles, TriangleAlert } from "lucide-react";
 import { COVER_AUTHOR_MAX, COVER_RUN_CAP, COVERS_PER_RUN, coverTitleStale } from "@/lib/cover-rules";
 import { cn } from "@/lib/cn";
-import { COVER_RUN_CREDITS, DEFAULT_TIER } from "@/lib/billing/plans";
+import { COVER_RUN_CREDITS } from "@/lib/billing/plans";
 import { UpgradePanel } from "@/components/app/upgrade-panel";
+import { UpgradeTrigger } from "@/components/app/upgrade-dialog";
 
 export type CoverCandidateView = {
   path: string;
@@ -293,14 +293,12 @@ export function CoverStudio({
                     Regenerate
                   </button>
                 ) : (
-                  <Link
-                    href={`/upgrade?credits=${DEFAULT_TIER.credits}`}
-                    prefetch={false}
+                  <UpgradeTrigger
                     className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-extrabold text-on-primary hover:bg-primary-strong"
                   >
                     <Sparkles className="size-3.5" aria-hidden="true" />
                     Redraw with Pro
-                  </Link>
+                  </UpgradeTrigger>
                 )}
               </div>
             ) : null}

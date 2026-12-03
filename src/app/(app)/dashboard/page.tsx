@@ -16,6 +16,7 @@ import { getCurrentProfile } from "@/lib/auth/session";
 import { DEFAULT_TIER } from "@/lib/billing/plans";
 import { getUserBookStats, listBooksForUser, type BookRow } from "@/lib/books";
 import { getFormat } from "@/lib/generation/prompts";
+import { UpgradeTrigger } from "@/components/app/upgrade-dialog";
 
 export const metadata: Metadata = {
   title: "Dashboard",
@@ -56,7 +57,6 @@ export default async function DashboardPage() {
   const freeBookSpent = profile.billing.plan === "free" && profile.billing.freeBookUsed;
   /* No book yet and none ever made: a first visit, not a return. */
   const firstVisit = stats.totalBooks === 0 && !profile.billing.freeBookUsed;
-  const upgradeHref = `/upgrade?credits=${DEFAULT_TIER.credits}`;
 
   const achievements = [
     {
@@ -103,23 +103,17 @@ export default async function DashboardPage() {
                 : "Pick up where you left off or start something new."}
           </p>
         </div>
-        <Link
-          href={freeBookSpent ? upgradeHref : "/create"}
-          prefetch={freeBookSpent ? false : undefined}
-          className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary shadow-[0_6px_18px_rgba(212,160,23,0.35)] transition-transform hover:-translate-y-0.5"
-        >
-          {freeBookSpent ? (
-            <>
-              <Lock className="size-4" aria-hidden="true" />
-              Get Pro for your next book
-            </>
-          ) : (
-            <>
-              <Plus className="size-4" aria-hidden="true" />
-              New ebook
-            </>
-          )}
-        </Link>
+        {freeBookSpent ? (
+          <UpgradeTrigger className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary shadow-[0_6px_18px_rgba(212,160,23,0.35)] transition-transform hover:-translate-y-0.5">
+            <Lock className="size-4" aria-hidden="true" />
+            Get Pro for your next book
+          </UpgradeTrigger>
+        ) : (
+          <Link href="/create" className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary shadow-[0_6px_18px_rgba(212,160,23,0.35)] transition-transform hover:-translate-y-0.5">
+            <Plus className="size-4" aria-hidden="true" />
+            New ebook
+          </Link>
+        )}
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
@@ -153,9 +147,7 @@ export default async function DashboardPage() {
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {freeBookSpent ? (
-            <Link
-              href={upgradeHref}
-              prefetch={false}
+            <UpgradeTrigger
               className="group flex min-h-[220px] flex-col rounded-2xl border-2 border-dashed border-primary/50 bg-primary-soft/50 p-4 transition-all hover:-translate-y-0.5 hover:border-primary"
             >
               <div className="flex flex-1 items-center justify-center rounded-xl bg-background/70">
@@ -165,9 +157,9 @@ export default async function DashboardPage() {
                 Your next book comes with Pro
               </p>
               <p className="mt-1 text-sm text-muted-foreground">
-                Your free book has been used. Get Pro · ${DEFAULT_TIER.price}/mo
+                Your free book has been used. Get Pro · from ${DEFAULT_TIER.price}/mo
               </p>
-            </Link>
+            </UpgradeTrigger>
           ) : (
             <Link
               href="/create"

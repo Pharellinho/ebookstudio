@@ -22,7 +22,7 @@ const ROYALTY_PER_COPY = SAMPLE_COPY_PRICE * SAMPLE_ROYALTY_RATE - SAMPLE_DELIVE
 /* The Pro list from content.ts, plus what the credits model guarantees:
    a fresh allowance every paid month and paid regeneration. Nothing here
    may say "unlimited": exports are rate-limited. */
-const PRO_FEATURES = [
+export const PRO_FEATURES = [
   ...proFeatures,
   `Extra cover runs: 3 new covers for ${COVER_RUN_CREDITS} credits`,
   "Regenerate a chapter or a whole ebook",

@@ -17,6 +17,7 @@ import {
 import { SignOutButton, UserButton } from "@clerk/nextjs";
 import { Logo } from "@/components/logo";
 import { PLAN_NAMES, type PlanId } from "@/lib/billing/plans";
+import { UpgradeTrigger } from "@/components/app/upgrade-dialog";
 
 type NavItem = {
   href: string;
@@ -107,13 +108,11 @@ export function AppSidebar({
                 Manage →
               </Link>
             ) : (
-              <Link
-                href="/upgrade?credits=300"
-                prefetch={false}
+              <UpgradeTrigger
                 className="text-[11px] font-bold underline-offset-2 hover:underline"
               >
                 Upgrade →
-              </Link>
+              </UpgradeTrigger>
             )}
           </div>
         </div>

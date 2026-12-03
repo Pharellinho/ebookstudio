@@ -4,9 +4,9 @@ import { BookCardActions, type DeleteNote } from "@/components/app/book-card-act
 import { UpgradePanel } from "@/components/app/upgrade-panel";
 import { Lock, Plus } from "lucide-react";
 import { getCurrentProfile } from "@/lib/auth/session";
-import { DEFAULT_TIER } from "@/lib/billing/plans";
 import { listBooksForUser, type BookRow } from "@/lib/books";
 import { getFormat } from "@/lib/generation/prompts";
+import { UpgradeTrigger } from "@/components/app/upgrade-dialog";
 
 export const metadata: Metadata = {
   title: "My eBooks",
@@ -57,14 +57,12 @@ export default async function BooksPage() {
           </p>
         </div>
         {freeBookSpent ? (
-          <Link
-            href={`/upgrade?credits=${DEFAULT_TIER.credits}`}
-            prefetch={false}
+          <UpgradeTrigger
             className="inline-flex items-center gap-2 rounded-full border-2 border-foreground bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary shadow-sm"
           >
             <Lock className="size-4" aria-hidden="true" />
             Get Pro for your next book
-          </Link>
+          </UpgradeTrigger>
         ) : (
           <Link
             href="/create"

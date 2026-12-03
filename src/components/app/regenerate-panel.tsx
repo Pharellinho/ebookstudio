@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { ArrowRight, Loader2, Lock, RefreshCw, X } from "lucide-react";
 import { DEFAULT_TIER } from "@/lib/billing/plans";
 import { REWRITE_INSTRUCTION_MAX } from "@/lib/generation/prompts";
+import { UpgradeTrigger } from "@/components/app/upgrade-dialog";
 
 export type RegeneratePanelProps =
   | {
@@ -99,14 +99,12 @@ export function RegeneratePanel(props: RegeneratePanelProps) {
               current text is kept, so you can always switch back.
             </p>
             <div className="mt-5 flex flex-wrap items-center gap-4">
-              <Link
-                href={`/upgrade?credits=${DEFAULT_TIER.credits}`}
-                prefetch={false}
+              <UpgradeTrigger
                 className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary hover:bg-primary-strong sm:w-auto"
               >
-                Get Pro · ${DEFAULT_TIER.price}/mo
+                Get Pro · from ${DEFAULT_TIER.price}/mo
                 <ArrowRight className="size-4" aria-hidden="true" />
-              </Link>
+              </UpgradeTrigger>
               <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Lock className="size-3" aria-hidden="true" />
                 Editing the text yourself is always free.
