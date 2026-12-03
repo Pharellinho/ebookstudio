@@ -2,14 +2,12 @@ import Link from "next/link";
 import { ArrowRight, Check, CreditCard, ShieldCheck, Zap } from "lucide-react";
 import { freeFeatures, proFeatures } from "@/lib/content";
 import { COVER_RUN_CREDITS, DEFAULT_TIER } from "@/lib/billing/plans";
-import { ProTierPicker } from "@/components/sections/pro-tier-picker";
+import { ProPlans } from "@/components/sections/pro-tier-picker";
 
 /* The free column signs people up for their free book; the Pro column goes
    to /upgrade with the chosen credit tier, which asks for a sign-in if
    needed and then opens the Stripe checkout for that tier. */
-const SIGNUP_LABEL = "Start free — your first book is on us";
-const FREE_LINE =
-  "Your first book is free. You only pay when you're ready to export and sell it.";
+const SIGNUP_LABEL = "Start your free book";
 
 /* The "quick math" paragraph on /pricing, on the same terms as our KDP
    royalty calculator: what the author keeps per copy, never the list price.
@@ -50,24 +48,9 @@ const trustBadges = [
   },
 ];
 
-function FeatureList({ items }: { items: readonly string[] }) {
-  return (
-    <ul className="mt-6 space-y-2.5">
-      {items.map((feature) => (
-        <li key={feature} className="flex items-start gap-2.5">
-          <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary-soft">
-            <Check className="size-3 text-primary-strong" aria-hidden="true" />
-          </span>
-          <span className="text-sm text-muted-foreground">{feature}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 /**
- * Free and Pro, side by side. Pro is one plan in six credit tiers, picked
- * in place. Shared by /pricing (full version, with the trust badges and the
+ * Pro first (one plan, six credit tiers picked in place), then the free
+ * first book. Shared by /pricing (full version, with the trust badges and the
  * quick math) and the landing page (`compact`).
  */
 export function PricingTable({ compact = false }: { compact?: boolean }) {
@@ -76,37 +59,35 @@ export function PricingTable({ compact = false }: { compact?: boolean }) {
 
   return (
     <div>
-      <div className="mx-auto grid max-w-4xl gap-5 md:grid-cols-2 md:items-stretch">
-        <div className="relative flex flex-col rounded-3xl border border-border bg-background p-7 shadow-sm">
-          <p className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">Free</p>
-          <p className="mt-4 font-display text-4xl font-semibold tracking-[-0.03em]">Free</p>
-          <p className="mt-2 text-sm font-medium">No card required</p>
-          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-            One complete book. Read it all on screen; exports come with Pro.
-          </p>
-          <FeatureList items={freeFeatures} />
-          <Link
-            href="/signup"
-            className="mt-8 inline-flex w-full items-center justify-center gap-2 rounded-full border border-border bg-background px-5 py-3 text-center text-sm font-semibold tracking-tight text-foreground transition-colors duration-200 hover:border-foreground/30 hover:bg-surface-warm md:mt-auto"
-          >
-            {SIGNUP_LABEL}
-            <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
-          </Link>
-        </div>
+      <ProPlans features={PRO_FEATURES} />
 
-        <div className="relative flex flex-col rounded-3xl border border-primary bg-background p-7 shadow-lg">
-          <span className="absolute -top-3 left-7 rounded-full bg-primary-soft px-3 py-1 text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-primary-strong">
-            Every feature, your choice of credits
-          </span>
-          <p className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">Pro</p>
-          <ProTierPicker />
-          <FeatureList items={PRO_FEATURES} />
+      <div className="mx-auto mt-8 flex max-w-3xl flex-col gap-5 rounded-3xl border border-border bg-surface-warm p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
+        <div>
+          <p className="text-sm font-bold uppercase tracking-[0.16em] text-muted-foreground">Free</p>
+          <p className="mt-1 font-display text-2xl font-semibold tracking-[-0.03em]">
+            Your first book, on us
+          </p>
+          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+            No card required. One complete book, read it all on screen; exports come with Pro.
+          </p>
+          <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5">
+            {freeFeatures.map((feature) => (
+              <li key={feature} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Check className="size-3 shrink-0 text-primary-strong" aria-hidden="true" />
+                {feature}
+              </li>
+            ))}
+          </ul>
         </div>
+        <Link
+          href="/signup"
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full border border-foreground bg-background px-5 py-3 text-center text-sm font-semibold tracking-tight text-foreground transition-colors duration-200 hover:bg-foreground hover:text-background"
+        >
+          {SIGNUP_LABEL}
+          <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
+        </Link>
       </div>
 
-      <p className="mx-auto mt-8 max-w-xl text-center text-sm leading-relaxed text-muted-foreground">
-        {FREE_LINE}
-      </p>
 
       {compact ? (
         <p className="mt-4 text-center text-sm">

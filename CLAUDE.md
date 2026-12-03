@@ -73,17 +73,23 @@ not "an AI ebook generator". Current tagline: *Create once, get paid forever*.
 Any marketing copy you write must hold that line. Competitor reference is getebook.ai
 for UX only — never copy their visual identity.
 
-## State of the repo (as of 2 Dec 2026)
+## State of the repo (as of 3 Dec 2026)
 
-`main` and `landing-live` are both at `eb24e06` on GitHub (unchanged since
-12 Nov), and Vercel production runs it: the relaunched landing, the signed-in
-studio, exports, coloring.
+**Live since 3 Dec 2026.** `main` = `credits-wip` = `7202514`, deployed to Vercel
+production: credits system, Settings page, paid regeneration, honest pricing,
+rewritten Terms/Privacy, per-page SEO metadata, format guides, expanded blog.
+`landing-live` is still at the old `eb24e06`. Production database has migrations
+0016–0018 (applied 3 Dec 2026); a copy of profiles/books/chapters taken just before
+is in schema `backup_20261203` (drop it once the launch is confirmed stable).
+Rollback: promote the previous Vercel production deployment (old code cannot run
+against 0016 plan values once a Pro account exists).
 
-The credits system and ~60 audited bug fixes (102 files) are committed on the
-branch **`credits-wip`** (`eb60378`, pushed to GitHub on 2 Dec 2026 as a backup).
-Not merged, not deployed, not yet tested signed in. Work continues on that branch.
+Stripe LIVE keys (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`) are set on Vercel,
+Production only. `CLERK_WEBHOOK_SIGNING_SECRET` is NOT set yet (only needed for
+`user.deleted` cleanup). Vercel Preview deployments use the PRODUCTION Supabase.
+No real end-to-end payment has been run in live mode yet.
 
-**Credits model (uncommitted).** Plans are `free` | `pro`. Pro is one plan sold in
+**Credits model.** Plans are `free` | `pro`. Pro is one plan sold in
 six monthly tiers (`CREDIT_TIERS` in `src/lib/billing/plans.ts`: $29/300 … $99/2000).
 Every paid period RESETS the balance to the tier (no rollover). Upgrades are
 immediate and prorated (money and credits on the same clock); no self-serve
@@ -96,9 +102,7 @@ regeneration 5; whole-book regeneration at getebook's prices (lead magnet 13,
 research report 15, how-to 18, workbook 18, course 23, novel 30). A measured
 OpenAI cost test (~$5) to re-check these margins is postponed, not cancelled.
 
-**Deploy order when this ships:** apply migrations `0016_credits.sql` and
-`0017_books_run_id.sql` to the production database first, then deploy the code.
-The old code cannot run against 0016 (it renames the paid plan values).
+**Shipped 3 Dec 2026:** migrations 0016–0018 applied to production before the code.
 
 **Known environment facts.**
 - Two Supabase projects. Production: `ekfudzlkvozrhibkmxox`. Test:
