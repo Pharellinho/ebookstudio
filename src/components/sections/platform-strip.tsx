@@ -15,6 +15,8 @@ type Platform =
       className: string;
     };
 
+/* Places that sell the files. Social networks are where a book gets
+   promoted, not sold, so they are not listed under "Publish and sell on". */
 const platforms: Platform[] = [
   {
     name: "Amazon KDP",
@@ -54,24 +56,6 @@ const platforms: Platform[] = [
     className: "size-9",
   },
   {
-    name: "Instagram",
-    kind: "image",
-    logo: "/platforms/instagram.webp",
-    className: "size-9",
-  },
-  {
-    name: "TikTok",
-    kind: "image",
-    logo: "/platforms/tiktok.webp",
-    className: "size-9",
-  },
-  {
-    name: "Facebook",
-    kind: "image",
-    logo: "/platforms/facebook.webp",
-    className: "size-9",
-  },
-  {
     name: "Your own site",
     kind: "image",
     logo: "/platforms/your-site.svg",
@@ -87,7 +71,7 @@ export function PlatformStrip() {
       </p>
       {/* Equal-width slots keep centre-to-centre spacing even, even when a
           wordmark sits next to a compact icon. */}
-      <ul className="mx-auto mt-6 grid max-w-3xl grid-cols-5 items-center justify-items-center gap-y-5 sm:grid-cols-10 sm:gap-x-0">
+      <ul className="mx-auto mt-6 grid max-w-2xl grid-cols-4 items-center justify-items-center gap-y-5 sm:grid-cols-7 sm:gap-x-0">
         {platforms.map((platform) => (
           <li
             key={platform.name}

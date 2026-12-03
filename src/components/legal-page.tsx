@@ -8,26 +8,27 @@ type LegalSection = {
 
 type LegalPageProps = {
   title: string;
+  /** Fixed date of the last real change, e.g. "December 3, 2026". Never computed. */
+  lastUpdated: string;
   intro?: string;
   sections: LegalSection[];
+  /** Lead-in of the closing contact line, e.g. "Questions about these Terms?" */
+  contactPrompt?: string;
 };
 
-export function LegalPage({ title, intro, sections }: LegalPageProps) {
+export function LegalPage({
+  title,
+  lastUpdated,
+  intro,
+  sections,
+  contactPrompt = "Questions about this page?",
+}: LegalPageProps) {
   return (
     <section className="py-16 lg:py-20">
       <div className="container-page mx-auto max-w-2xl">
         <h1 className="font-display text-4xl font-bold">{title}</h1>
         <p className="mt-3 text-sm text-muted-foreground">
-          Last updated{" "}
-          {new Date().toLocaleDateString("en-US", {
-            month: "long",
-            day: "numeric",
-            year: "numeric",
-          })}
-          .
-          {intro
-            ? ` ${intro}`
-            : " This document should be reviewed by a lawyer before public launch."}
+          Last updated {lastUpdated}.{intro ? ` ${intro}` : null}
         </p>
 
         <div className="mt-10 space-y-8">
@@ -47,9 +48,9 @@ export function LegalPage({ title, intro, sections }: LegalPageProps) {
                   {section.heading}
                 </h2>
                 <div className="mt-3 space-y-3">
-                  {paragraphs.map((paragraph) => (
+                  {paragraphs.map((paragraph, index) => (
                     <p
-                      key={paragraph.slice(0, 48)}
+                      key={`${index}-${paragraph.slice(0, 32)}`}
                       className="leading-relaxed text-muted-foreground"
                     >
                       {paragraph}
@@ -63,8 +64,7 @@ export function LegalPage({ title, intro, sections }: LegalPageProps) {
           <div>
             <h2 className="font-display text-xl font-semibold">Contact</h2>
             <p className="mt-3 leading-relaxed text-muted-foreground">
-              Questions about this Privacy Policy or your personal information?
-              Email{" "}
+              {contactPrompt} Email{" "}
               <a
                 href={`mailto:${site.contactEmail}`}
                 className="font-semibold text-foreground underline-offset-4 hover:underline"

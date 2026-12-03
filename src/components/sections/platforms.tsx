@@ -27,11 +27,11 @@ const platforms = [
     format: "PDF" as ExportFormat,
   },
   {
-    // Editable templates sell well here, so the Word file is the natural fit.
+    // The pack's Gumroad folder holds the PDF and the EPUB (src/lib/export/pack.ts).
     name: "Gumroad",
     logo: "/platforms/gumroad.webp",
     logoClass: "h-8 w-auto",
-    format: "DOCX" as ExportFormat,
+    format: "PDF" as ExportFormat,
   },
   {
     name: "Shopify",
@@ -44,24 +44,6 @@ const platforms = [
     logo: "/platforms/kobo.svg",
     logoClass: "h-7 w-auto max-w-[4.5rem]",
     format: "EPUB" as ExportFormat,
-  },
-  {
-    name: "Instagram",
-    logo: "/platforms/instagram.webp",
-    logoClass: "h-8 w-auto",
-    format: "PDF" as ExportFormat,
-  },
-  {
-    name: "TikTok",
-    logo: "/platforms/tiktok.webp",
-    logoClass: "h-8 w-auto",
-    format: "PDF" as ExportFormat,
-  },
-  {
-    name: "Facebook",
-    logo: "/platforms/facebook.webp",
-    logoClass: "h-8 w-auto",
-    format: "PDF" as ExportFormat,
   },
   {
     name: "Your site",
@@ -290,7 +272,7 @@ export function Platforms() {
           </div>
         </Reveal>
 
-        <ul className="mt-16 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5 lg:hidden">
+        <ul className="mt-16 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:hidden">
           {platforms.map((platform) => (
             <li
               key={platform.name}

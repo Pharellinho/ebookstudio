@@ -1,11 +1,13 @@
 import { Check, Palette } from "lucide-react";
 import { ButtonLink } from "@/components/ui/button";
 
+/* Checked against src/lib/coloring.ts (age bands, line styles, 8 to 40
+   pages, 8.5 x 11 in) and src/lib/export/coloring-pack.ts (the files). */
 const points = [
-  "One art style held consistent across every page",
-  "Print-ready line art at Amazon KDP dimensions",
-  "Matching cover generated with the interior",
-  "Themed page sets: animals, mandalas, holidays, kids",
+  "One line style and one age level held across every page",
+  "Black-and-white line art at 8.5 × 11 in, the KDP coloring standard",
+  "A cover made for the book, plus KDP paperback files from 24 pages",
+  "Any theme you choose, from 8 to 40 pages, for ages 3 to adult",
 ];
 
 export function ColoringBooks() {
@@ -22,8 +24,9 @@ export function ColoringBooks() {
           </h2>
           <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
             Coloring books are the easiest print-on-demand product to publish
-            and the hardest to keep visually consistent. The studio locks a
-            style and holds it for the whole book.
+            and the hardest to keep visually consistent. You set the line style
+            and the age level once, and the studio holds them for the whole
+            book.
           </p>
 
           <ul className="mt-7 space-y-3">

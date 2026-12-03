@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "@/lib/seo";
 import { PageCountConverter } from "@/components/tools/page-count-converter";
 import { Cta } from "@/components/sections/cta";
 
-export const metadata: Metadata = {
-  title: "Word count to pages converter",
+export const metadata: Metadata = pageMetadata({
+  title: "Word Count to Pages Converter for KDP Books",
   description:
     "Convert a manuscript word count into a printed page count for common KDP trim sizes and font sizes. Free, instant, no signup.",
-  alternates: { canonical: "/tools/word-count-to-pages" },
-};
+  path: "/tools/word-count-to-pages",
+});
 
 export default function WordCountPage() {
   return (

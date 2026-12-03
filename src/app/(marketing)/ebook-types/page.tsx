@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "@/lib/seo";
 import { Formats } from "@/components/sections/formats";
 import { Cta } from "@/components/sections/cta";
 
-export const metadata: Metadata = {
-  title: "Ebook types — seven AI ebook formats",
+export const metadata: Metadata = pageMetadata({
+  title: "Ebook Types: 7 AI Ebook Formats and Costs",
   description:
-    "Lead magnets, research reports, how-to guides, interactive workbooks, course companions, fiction novels and coloring books. See length, chapter count and credit cost for each AI ebook format.",
-  alternates: { canonical: "/ebook-types" },
-};
+    "Lead magnets, reports, how-to guides, workbooks, course companions, novels and coloring books: the length, chapters and credit cost of each format.",
+  path: "/ebook-types",
+});
 
 export default function EbookTypesPage() {
   return (

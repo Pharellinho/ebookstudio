@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { ArrowRight, Check, CreditCard, ShieldCheck, Zap } from "lucide-react";
 import { freeFeatures, proFeatures } from "@/lib/content";
-import { DEFAULT_TIER } from "@/lib/billing/plans";
+import { COVER_RUN_CREDITS, DEFAULT_TIER } from "@/lib/billing/plans";
 import { ProTierPicker } from "@/components/sections/pro-tier-picker";
 
 /* The free column signs people up for their free book; the Pro column goes
@@ -21,6 +21,15 @@ const SAMPLE_COPY_PRICE = 9.99;
 const SAMPLE_ROYALTY_RATE = 0.7;
 const SAMPLE_DELIVERY_FEE = 2 * 0.15;
 const ROYALTY_PER_COPY = SAMPLE_COPY_PRICE * SAMPLE_ROYALTY_RATE - SAMPLE_DELIVERY_FEE;
+/* The Pro list from content.ts, plus what the credits model guarantees:
+   a fresh allowance every paid month and paid regeneration. Nothing here
+   may say "unlimited": exports are rate-limited. */
+const PRO_FEATURES = [
+  ...proFeatures,
+  `Extra cover runs: 3 new covers for ${COVER_RUN_CREDITS} credits`,
+  "Regenerate a chapter or a whole ebook",
+  "Credits refresh every month",
+];
 const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
 const trustBadges = [
@@ -32,7 +41,7 @@ const trustBadges = [
   {
     icon: CreditCard,
     title: "Cancel anytime",
-    body: "No contracts and no lock-in. Change tier or cancel from your account.",
+    body: "No contracts and no lock-in. Move up a tier anytime (prorated), cancel anytime from your account.",
   },
   {
     icon: ShieldCheck,
@@ -91,7 +100,7 @@ export function PricingTable({ compact = false }: { compact?: boolean }) {
           </span>
           <p className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">Pro</p>
           <ProTierPicker />
-          <FeatureList items={proFeatures} />
+          <FeatureList items={PRO_FEATURES} />
         </div>
       </div>
 

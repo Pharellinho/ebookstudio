@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "@/lib/seo";
 import { UseCasePage, type UseCaseContent } from "@/components/use-case-page";
 
-export const metadata: Metadata = {
-  title: "For course creators",
+export const metadata: Metadata = pageMetadata({
+  title: "Course Companion Ebooks and Workbooks With AI",
   description:
-    "Turn your curriculum into a companion ebook and workbook students actually finish. EbookStudio generates chapter-per-lesson guides, an action step for every lesson and print-ready exports.",
-  alternates: { canonical: "/for-course-creators" },
-};
+    "Turn your curriculum into a companion ebook and workbook: one chapter per lesson, an action step for each, print-ready exports. First book free.",
+  path: "/for-course-creators",
+});
 
 const content: UseCaseContent = {
   eyebrow: "For course creators",
@@ -32,7 +33,7 @@ const content: UseCaseContent = {
     "An action step at the end of each chapter",
     "A workbook students can print and work through",
     "A bonus asset for your order bump or upsell",
-    "Exports in PDF, EPUB and DOCX",
+    "Exports in PDF, EPUB and DOCX with Pro",
   ],
   recommendedFormats: ["course-companion", "interactive-workbook"],
 };

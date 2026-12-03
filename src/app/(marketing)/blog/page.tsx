@@ -1,14 +1,15 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "@/lib/seo";
 import Link from "next/link";
-import { posts } from "@/lib/posts";
+import { posts, readingTime } from "@/lib/posts";
 import { Cta } from "@/components/sections/cta";
 
-export const metadata: Metadata = {
-  title: "Blog — publishing, pricing and AI writing",
+export const metadata: Metadata = pageMetadata({
+  title: "Blog: Self-Publishing With AI and KDP Pricing",
   description:
-    "Practical writing on self-publishing with AI: ebook structure, KDP pricing, lead magnets that convert and workflows that keep your voice.",
-  alternates: { canonical: "/blog" },
-};
+    "Practical notes on self-publishing with AI: ebook structure, KDP pricing, lead magnets that convert and workflows that keep your voice.",
+  path: "/blog",
+});
 
 export default function BlogPage() {
   return (
@@ -44,7 +45,7 @@ export default function BlogPage() {
                   })}
                 </time>
                 {" · "}
-                {post.readingTime}
+                {readingTime(post)}
               </p>
               <h2 className="mt-3 font-display text-lg font-semibold">
                 <Link

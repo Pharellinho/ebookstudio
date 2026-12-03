@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Loader } from "lucide-react";
 import { Doodle } from "@/components/ui/doodle";
 import { Reveal } from "@/components/ui/reveal";
+import { CHAPTER_REWRITE_CREDITS } from "@/lib/billing/plans";
 
 const steps = [
   {
@@ -18,14 +19,14 @@ const steps = [
     index: "02",
     label: "Step two",
     title: "Watch it form, then edit",
-    body: "Chapters and the cover build in front of you. Open any page, change what you want, and regenerate until it feels right.",
+    body: `Chapters and the cover build in front of you. Edit any page yourself, for free. On Pro, write a chapter again for ${CHAPTER_REWRITE_CREDITS} credits, with a note on what to change, and switch back to the earlier version if you preferred it.`,
     Mockup: WritingMockup,
   },
   {
     index: "03",
     label: "Step three",
     title: "Export and sell",
-    body: "Download a store-ready PDF, EPUB or DOCX, then list it on Amazon KDP, Etsy or your own site. Commercial rights included.",
+    body: "With Pro, download a store-ready PDF, EPUB and DOCX, then list the book on Amazon KDP, Etsy or your own site. Commercial rights included.",
     Mockup: PublishMockup,
   },
 ];

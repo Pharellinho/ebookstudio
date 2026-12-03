@@ -116,7 +116,7 @@ export const sampleBooks: SampleBook[] = [
     label: "How-to guide",
     title: "The Balcony Garden Year",
     runningHead: "The Balcony Garden Year",
-    meta: "How-to guide · 142 pages",
+    meta: "How-to guide · 56 pages",
     cover: "/samples/cover-balcony-garden.webp",
     tint: "#efeadb",
     accent: "#2f6b4f",
@@ -137,25 +137,25 @@ export const sampleBooks: SampleBook[] = [
         folio: 5,
         entries: [
           { label: "Part One · Before you plant", part: true },
-          { label: "1. What a balcony can grow", page: 11 },
-          { label: "2. Reading the light you have", page: 23 },
-          { label: "3. Pots, soil and drainage", page: 37 },
+          { label: "1. What a balcony can grow", page: 6 },
+          { label: "2. Reading the light you have", page: 10 },
+          { label: "3. Pots, soil and drainage", page: 15 },
           { label: "Part Two · The growing season", part: true },
-          { label: "4. The spring planting window", page: 53 },
-          { label: "5. Watering in a heatwave", page: 71 },
-          { label: "6. Feeding without guesswork", page: 88 },
-          { label: "7. Pests at four floors up", page: 101 },
+          { label: "4. The spring planting window", page: 21 },
+          { label: "5. Watering in a heatwave", page: 28 },
+          { label: "6. Feeding without guesswork", page: 34 },
+          { label: "7. Pests at four floors up", page: 39 },
           { label: "Part Three · Closing the year", part: true },
-          { label: "8. Pulling the season to a close", page: 117 },
-          { label: "9. Notes for next March", page: 129 },
-          { label: "Seed sources and reading", page: 138 },
+          { label: "8. Pulling the season to a close", page: 45 },
+          { label: "9. Notes for next March", page: 50 },
+          { label: "Seed sources and reading", page: 54 },
         ],
       },
       {
         kind: "chapter",
         number: "Chapter Two",
         heading: "Reading the light you have",
-        folio: 23,
+        folio: 10,
         paragraphs: [
           "Before you buy a single seed, spend one Saturday watching your balcony. Note the hour the sun first reaches the railing and the hour it leaves. That number decides everything that follows, and it is the one piece of information no seed catalogue can give you.",
           "Six hours of direct summer sun and tomatoes are on the table. Four, and you are in the world of lettuce, chard, mint and parsley, which is a perfectly good world to live in and rather less work. Two, and you are growing for leaves rather than fruit.",
@@ -166,7 +166,7 @@ export const sampleBooks: SampleBook[] = [
       {
         kind: "body",
         subheading: "Mapping a day of sun",
-        folio: 24,
+        folio: 11,
         paragraphs: [
           "Light moves twice: across the day, and across the year. The corner that bakes in the middle of July may sit in shadow by the second week of September, when the sun drops behind the building opposite a full hour earlier than it did.",
           "So map it properly. Stand in the same spot and take a photograph at nine in the morning, at noon, and at four in the afternoon. Do it once in April and again in early July. Two afternoons of patience will save you a season of guessing, and the photographs settle arguments later, when nobody can remember whether the far end of the railing ever caught the sun at all.",
@@ -198,13 +198,13 @@ export const sampleBooks: SampleBook[] = [
             body: "Nobody has pollinated it. Four floors up there are fewer insects, so brush the flowers with a soft brush yourself.",
           },
         ],
-        folio: 26,
+        folio: 12,
       },
       {
         kind: "callout",
         label: "In practice",
         heading: "Water the soil, never the leaves",
-        folio: 29,
+        folio: 13,
         paragraphs: [
           "A wet leaf in full sun scorches, and a wet leaf overnight invites the grey mildew that no amount of feeding will undo. Put the spout under the foliage and let it run at the base.",
           "Count to five while you pour. If the water is still sitting on the surface when you stop, the compost has dried hard enough to repel it, and the pot needs a slow second pass ten minutes later.",
@@ -215,7 +215,7 @@ export const sampleBooks: SampleBook[] = [
         quote:
           "A balcony will grow almost anything you ask of it, provided you ask in the right month and accept that the railing, not the seed catalogue, decides what is possible.",
         attribution: "Nadia Korrel, on her third season",
-        folio: 33,
+        folio: 14,
       },
       {
         kind: "table",
@@ -235,13 +235,13 @@ export const sampleBooks: SampleBook[] = [
         ],
         footnote:
           "Weeks are counted from sowing, not from planting out. Add a fortnight to everything if your balcony faces north.",
-        folio: 18,
+        folio: 8,
       },
       {
         kind: "chapter",
         number: "Chapter Five",
         heading: "Watering in a heatwave",
-        folio: 71,
+        folio: 28,
         paragraphs: [
           "A pot on a hot balcony is a small desert with a plant in the middle of it. Terracotta dries fastest because it breathes, dark plastic cooks the roots at the edges, and anything narrower than twenty centimetres will want water twice a day through July.",
           "Water early, water slowly, and water until it runs out of the bottom. A quick splash wets the surface and teaches the roots to stay shallow, which is the opposite of what you want in the week the temperature climbs.",
@@ -445,7 +445,7 @@ export const sampleBooks: SampleBook[] = [
     label: "Lead magnet",
     title: "The Freelancer Rate Card",
     runningHead: "The Freelancer Rate Card",
-    meta: "Lead magnet · 22 pages",
+    meta: "Lead magnet · 14 pages",
     cover: "/samples/cover-rate-card.webp",
     tint: "#1a1f2e",
     accent: "#d4a017",
@@ -484,13 +484,13 @@ export const sampleBooks: SampleBook[] = [
         ],
         footnote:
           "If a client wants a project price, multiply hours by your floor, then add thirty percent for scope risk.",
-        folio: 8,
+        folio: 6,
       },
       {
         kind: "callout",
         label: "Important",
         heading: "Before you send the number",
-        folio: 10,
+        folio: 8,
         paragraphs: [
           "Read the price out loud and stop at the full stop. If you hear yourself adding but, just, or normally, delete the sentence that follows. It is a discount nobody asked you for.",
           "The client is measuring your number against a budget, not against your worth. Let the figure sit on the page and wait.",
@@ -518,19 +518,19 @@ export const sampleBooks: SampleBook[] = [
             body: "Priority slots, a monthly check-in, and the right to say no to rush work elsewhere.",
           },
         ],
-        folio: 12,
+        folio: 10,
       },
       {
         kind: "quote",
         quote:
           "Nobody has ever been talked out of a budget by an apology. Plenty of people have been talked out of hiring you by one.",
         attribution: "Mira Solano, on quoting without flinching",
-        folio: 15,
+        folio: 12,
       },
       {
         kind: "body",
         subheading: "A sample reply, after the call",
-        folio: 17,
+        folio: 14,
         paragraphs: [
           "Hi Sarah, thanks for walking me through the brand refresh. Here are three ways we can work together, priced so the scope stays honest on both sides.",
           "Essential — €1,800: delivery only, one revision round, ten days. Standard — €2,600: two revision rounds plus a one-page strategy note, fourteen days. This is what most clients choose. Partner — €3,900: priority scheduling and a monthly check-in for the first quarter.",

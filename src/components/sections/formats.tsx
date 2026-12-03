@@ -39,7 +39,9 @@ export function Formats() {
                 <dd className="mt-0.5 font-semibold">{format.pages}</dd>
               </div>
               <div>
-                <dt className="text-xs text-muted-foreground">Chapters</dt>
+                <dt className="text-xs text-muted-foreground">
+                  {format.slug === "coloring-book" ? "Scenes" : "Chapters"}
+                </dt>
                 <dd className="mt-0.5 font-semibold">{format.chapters}</dd>
               </div>
               <div>

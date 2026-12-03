@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DEFAULT_DESCRIPTION, DEFAULT_TITLE, pageMetadata } from "@/lib/seo";
 import { Hero } from "@/components/sections/hero";
 import { Examples } from "@/components/sections/examples";
 import { Features } from "@/components/sections/features";
@@ -8,15 +9,16 @@ import { Faq, faqStructuredData } from "@/components/sections/faq";
 import { Cta } from "@/components/sections/cta";
 import { PricingTable } from "@/components/sections/pricing-table";
 import { Reveal } from "@/components/ui/reveal";
-import { site } from "@/lib/site";
 
-export const metadata: Metadata = {
-  // Absolute: the root layout's "%s | EbookStudio" template would otherwise
-  // add the brand a second time to a title that already starts with it.
-  title: { absolute: `${site.name}: ${site.tagline} (AI ebook generator)` },
-  description: site.description,
-  alternates: { canonical: "/" },
-};
+export const metadata: Metadata = pageMetadata({
+  // Absolute: the title already starts with the brand. "AI ebook generator"
+  // was in the home title before the Dec 2026 copy pass and is the head term
+  // the page ranks for: keep it here (not in DEFAULT_TITLE, used site-wide).
+  title: `${DEFAULT_TITLE} (AI ebook generator)`,
+  absoluteTitle: true,
+  description: DEFAULT_DESCRIPTION,
+  path: "/",
+});
 
 export default function HomePage() {
   return (

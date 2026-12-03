@@ -1,4 +1,6 @@
 import Image from "next/image";
+import Link from "next/link";
+import { formats } from "@/lib/content";
 import type { CSSProperties } from "react";
 import { BookOpen, Check, Download, PenLine, Sparkles } from "lucide-react";
 import { Doodle } from "@/components/ui/doodle";
@@ -23,6 +25,15 @@ const formatTiles = [
   "Workbook",
   "Course",
   "Coloring",
+];
+
+/* The home page's links into each format page (and the index of them). */
+const formatLinks = [
+  ...formats.map((format) => ({
+    label: format.name,
+    href: `/ebook-types/${format.slug}`,
+  })),
+  { label: "All formats", href: "/ebook-types" },
 ];
 
 const exportFiles = ["Store-ready PDF", "EPUB for Kindle", "DOCX for editing"];
@@ -82,6 +93,7 @@ export function Features() {
             title="Ebooks and coloring books"
             body="Lead magnets, guides, reports, workbooks, course companions and novels, plus a studio for print-ready coloring books."
             delay={140}
+            links={formatLinks}
           >
             <FormatsDemo />
           </Card>
@@ -89,7 +101,7 @@ export function Features() {
           <Card
             icon={Download}
             title="Store-ready in one click"
-            body="Export a clean, typeset PDF or EPUB that is ready for KDP, Etsy or Apple Books the same day."
+            body="With Pro, export a clean, typeset PDF, an EPUB and a DOCX, ready for KDP, Etsy or Apple Books the same day."
             delay={210}
           >
             <ExportDemo />
@@ -105,12 +117,15 @@ function Card({
   title,
   body,
   delay = 0,
+  links,
   children,
 }: {
   icon: typeof Sparkles;
   title: string;
   body: string;
   delay?: number;
+  /** Real links, shown under the body, outside the decorative panel. */
+  links?: { label: string; href: string }[];
   children: React.ReactNode;
 }) {
   return (
@@ -128,6 +143,20 @@ function Card({
         <p className="mt-3 max-w-md leading-relaxed text-muted-foreground">
           {body}
         </p>
+        {links ? (
+          <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
+            {links.map((link) => (
+              <li key={link.href}>
+                <Link
+                  href={link.href}
+                  className="font-semibold text-primary-strong underline-offset-4 hover:underline"
+                >
+                  {link.label}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : null}
 
         {/* The panel below is decorative: it re-enacts what the copy just said. */}
         <div
@@ -217,7 +246,7 @@ function FormatsDemo() {
         ))}
       </div>
       <p className="mt-4 text-xs text-muted-foreground">
-        Pick one and we write the whole thing for you.
+        Pick one and the studio writes the whole thing.
       </p>
     </div>
   );

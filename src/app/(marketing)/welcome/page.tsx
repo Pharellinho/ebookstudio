@@ -59,16 +59,18 @@ export default async function WelcomePage({
           The studio is open
         </h1>
         <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
-          Thank you for waiting with us. Create your account and your first
-          book is free: written end to end and readable in full. When you are
-          ready to export and sell, Pro starts at ${DEFAULT_TIER.price}/mo for{" "}
-          {DEFAULT_TIER.credits} credits.
+          Create your account and your first book is free: written end to end
+          and readable in full. When you are ready to export and sell, Pro
+          starts at ${DEFAULT_TIER.price}/mo for {DEFAULT_TIER.credits} credits.
         </p>
 
         <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <ButtonLink href="/signup" size="lg">
             Create your account
           </ButtonLink>
+          <Link href="/dashboard" className="text-sm font-semibold underline-offset-4 hover:underline">
+            Already have an account? Open your dashboard
+          </Link>
           <Link href="/pricing" className="text-sm font-semibold underline-offset-4 hover:underline">
             See pricing
           </Link>

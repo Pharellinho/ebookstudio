@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "@/lib/seo";
 import { RoyaltyCalculator } from "@/components/tools/royalty-calculator";
 import { Cta } from "@/components/sections/cta";
 
-export const metadata: Metadata = {
-  title: "Kindle royalty calculator",
+export const metadata: Metadata = pageMetadata({
+  title: "KDP Royalty Calculator for Kindle Ebooks",
   description:
     "Estimate what you keep per Kindle sale on the 70% and 35% royalty plans, including Amazon's delivery cost. Free, no signup.",
-  alternates: { canonical: "/tools/kdp-royalty-calculator" },
-};
+  path: "/tools/kdp-royalty-calculator",
+});
 
 export default function RoyaltyCalculatorPage() {
   return (

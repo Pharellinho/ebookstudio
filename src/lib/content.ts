@@ -1,5 +1,11 @@
 import type { BookDesign } from "@/lib/book-design";
 
+/* `pages` and `chapters` are not only display copy: targetChapterWords and
+   targetChapterCount (src/lib/generation/prompts.ts) derive the length the
+   writer is asked for from them, and maxChaptersForFormat (src/lib/outline.ts)
+   caps an outline with the top of `chapters`. A page range must describe what
+   the generator really produces (about 250 words a page, chapters capped at
+   1,200 words): change one, re-check the other. */
 export type EbookFormat = {
   slug: string;
   /** Typographic identity of the generated book (see book-design.ts). */
@@ -104,7 +110,9 @@ export const formats: EbookFormat[] = [
     slug: "fiction-novel",
     design: { typeface: "serif", align: "justify", dropCap: true, chapterOpener: "classic", runningHead: "smallcaps" },
     name: "Fiction Novel",
-    pages: "150–300",
+    /* 25 chapters at the 1,200-word cap: about 30,000 words, so about 120
+       pages. The midpoint (120) keeps the per-chapter target at 1,200. */
+    pages: "100–140",
     chapters: "20–30",
     credits: 60,
     regenCredits: 30,
@@ -121,8 +129,11 @@ export const formats: EbookFormat[] = [
     slug: "coloring-book",
     design: { typeface: "sans", align: "left", dropCap: false, chapterOpener: "block", runningHead: "none" },
     name: "Coloring Book",
-    pages: "20–40",
-    chapters: "12–16",
+    /* The author picks 8 to 40 pages (MIN/MAX_COLORING_PAGES in
+       src/lib/coloring.ts), one drawn scene per page. Coloring books never
+       go through the text prompts, so these two strings are display only. */
+    pages: "8–40",
+    chapters: "One per page",
     credits: 40,
     regenCredits: 20,
     summary:
@@ -151,7 +162,7 @@ export const steps = [
   },
   {
     title: "Download store-ready files",
-    body: "A typeset PDF, an EPUB and a DOCX, plus a cover sized for Amazon KDP.",
+    body: "With Pro: a typeset PDF, an EPUB and a DOCX, plus a cover sized for Amazon KDP.",
   },
 ];
 
@@ -159,7 +170,7 @@ export const features = [
   {
     icon: "sparkles",
     title: "One sentence to a full manuscript",
-    body: "8,000 to 18,000 words depending on the format, written chapter by chapter from the outline you approved.",
+    body: "From about 3,000 words for a lead magnet to about 30,000 for a novel, written chapter by chapter from the outline you approved.",
   },
   {
     icon: "layout",
@@ -173,8 +184,9 @@ export const features = [
   },
   {
     icon: "refresh",
-    title: "Regenerate anything",
-    body: "Not happy with a chapter, the title or the cover? Regenerate just that piece for a fraction of the credits.",
+    title: "Regenerate a chapter or the whole book",
+    // 5 = CHAPTER_REWRITE_CREDITS in src/lib/billing/plans.ts (which imports this file, hence the literal).
+    body: "On Pro, write any chapter again for 5 credits, with an optional note on what to change, and switch back to the earlier version for free. Or regenerate the whole book: title, subtitle, outline and cover stay.",
   },
   {
     icon: "pencil",
@@ -190,12 +202,13 @@ export const features = [
 
 /* The free account and Pro. Pro is one plan sold in six credit tiers (see
    CREDIT_TIERS in src/lib/billing/plans.ts, the only source of prices):
-   every tier opens the same features, only the monthly credits change. */
+   every tier opens the same features, only the monthly credits change.
+   pricing-table.tsx appends regeneration and the monthly credit refresh to
+   this list, so they are not repeated here. */
 export const proFeatures = [
   "Every ebook format, paid in credits",
   "PDF, EPUB, DOCX and Amazon KDP files",
   "Coloring book studio",
-  "Extra cover runs",
   "Commercial rights on everything you generate",
 ];
 
@@ -208,11 +221,11 @@ export const freeFeatures = [
 export const homeFaqs = [
   {
     q: "What do I actually get?",
-    a: "A full manuscript you can edit chapter by chapter, a designed cover, and the export files: a print-ready PDF sized for Amazon KDP, an EPUB for Kindle and Apple Books, and a DOCX if you want to finish the edit in Word.",
+    a: "A full manuscript you can edit chapter by chapter, a designed cover, and, with Pro, the export files: a print-ready PDF sized for Amazon KDP, an EPUB for Kindle and Apple Books, and a DOCX if you want to finish the edit in Word.",
   },
   {
     q: "What does it cost?",
-    a: "Pro starts at $29/mo for 300 credits, which covers several books a month depending on the format. Bigger tiers add credits, up to 2,000 a month for $99. You can cancel at any time and keep every file you have already exported.",
+    a: "Pro starts at $29/mo for 300 credits, which covers several books a month depending on the format. Bigger tiers add credits, up to 2,000 a month for $99. You can move up a tier at any time (prorated) and cancel at any time: Pro stays active until the end of the month you paid for, and you keep every file you have already exported.",
   },
   {
     q: "Is there a free plan?",
@@ -243,11 +256,11 @@ export const faqs = [
   },
   {
     q: "What file formats do I get?",
-    a: "A print-ready PDF sized for Amazon KDP, an EPUB for Kindle and Apple Books, and a DOCX if you prefer to finish the edit in Word or Google Docs.",
+    a: "With Pro: a print-ready PDF sized for Amazon KDP, an EPUB for Kindle and Apple Books, and a DOCX if you prefer to finish the edit in Word or Google Docs.",
   },
   {
     q: "How do credits work?",
-    a: "Each format costs a fixed number of credits, shown before you start. Your balance is reset to your tier's credits at every monthly renewal; unused credits do not roll over. If you run out, you can move up a tier right away or wait for your renewal.",
+    a: "Each format costs a fixed number of credits, shown before you start. Your balance is reset to your tier's credits at every monthly renewal; unused credits do not roll over. If a book cannot be created, or a rewrite, regeneration or cover run fails, the credits come back automatically; a new book that stops partway can be resumed for free. If you run out, you can move up a tier right away (prorated) or wait for your renewal.",
   },
   {
     q: "Can I try it before paying?",
@@ -255,7 +268,7 @@ export const faqs = [
   },
 ];
 
-// Placeholder copy. Replace with real, attributable quotes before launch.
+/* Stores the book pack has a folder for (src/lib/export/pack.ts). */
 export const exportTargets = [
   "Amazon KDP",
   "Apple Books",

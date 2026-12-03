@@ -55,6 +55,9 @@ export function ProTierPicker({ highlight = true }: { highlight?: boolean }) {
         Get Pro · {tier.credits.toLocaleString("en-US")} credits
         <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
       </Link>
+      <p className="mt-2.5 text-center text-xs text-muted-foreground">
+        Move up a tier anytime (prorated), cancel anytime.
+      </p>
     </div>
   );
 }

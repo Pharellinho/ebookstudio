@@ -1,126 +1,182 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "@/lib/seo";
 import { LegalPage } from "@/components/legal-page";
 import { site } from "@/lib/site";
+import { formats } from "@/lib/content";
+import {
+  CHAPTER_REWRITE_CREDITS,
+  COVER_RUN_CREDITS,
+  CREDIT_TIERS,
+  creditsForNewBook,
+  creditsForRegeneration,
+} from "@/lib/billing/plans";
 
-export const metadata: Metadata = {
-  title: "Terms of service",
-  description: `The terms that apply when you use ${site.name}, including accounts, subscriptions, payments and acceptable use.`,
-  alternates: { canonical: "/terms" },
-};
+export const metadata: Metadata = pageMetadata({
+  title: "Terms of Service",
+  description: `The terms that apply when you use ${site.name}: accounts, the Free and Pro plans, credits, payments, cancellation and acceptable use.`,
+  path: "/terms",
+});
+
+/* Prices are read from the same constants the app charges with, so this page
+   cannot drift from the product. */
+const tierList = CREDIT_TIERS.map(
+  (tier) => `$${tier.price}/month for ${tier.credits.toLocaleString("en-US")} credits`,
+).join(", ");
+
+const bookPrices = formats
+  .map((format) => `${format.name} ${creditsForNewBook(format.slug) ?? format.credits}`)
+  .join(", ");
+
+const regenFormats = formats.flatMap((format) => {
+  const credits = creditsForRegeneration(format.slug);
+  return credits === null ? [] : [{ name: format.name, credits }];
+});
+const regenPrices = regenFormats.map((format) => `${format.name} ${format.credits}`).join(", ");
+const noRegenFormats = formats
+  .filter((format) => creditsForRegeneration(format.slug) === null)
+  .map((format) => format.name);
 
 export default function TermsPage() {
   return (
     <LegalPage
       title="Terms of Service"
-      intro="By using this site you agree to these Terms. If you do not agree, do not use the site or sign up for the Services."
+      lastUpdated="December 3, 2026"
+      intro={`These Terms apply when you use ${site.name}. By creating an account or using the site, you agree to them. If you do not agree, please do not use the service.`}
+      contactPrompt="Questions about these Terms?"
       sections={[
         {
           number: "1.",
-          heading: "Acknowledgment and acceptance",
+          heading: "The service and these Terms",
           body: [
-            `By using any ${site.name} services ("Services") — including this website, the ebook studio and any waiting list we may run — you agree to be bound by these Terms of Service ("Terms"). The Services are operated under the name ${site.name} at ${site.domain}.`,
-            "We may change these Terms at any time. Continued use of the Services after changes are posted means you accept the revised Terms. We encourage you to review this page regularly.",
-            "Your agreement with us becomes effective as soon as you start using the site or create an account. Your remedy for dissatisfaction with the site or Services is to stop using them.",
+            `${site.name} ("we", "us") runs the website at ${site.domain} and the signed-in studio where you plan, write, design and export ebooks (together, the "Service"). These Terms of Service ("Terms") are the agreement between you and us about the Service.`,
+            "We may update these Terms as the product changes. When we do, we change the date at the top of this page, and for important changes we will also tell signed-in users by email or in the app. If you keep using the Service after an update, the updated Terms apply. If you do not accept them, you can cancel and stop using the Service.",
           ],
         },
         {
           number: "2.",
-          heading: "Waiting lists and promotions",
+          heading: "Your account",
           body: [
-            "Where we run a waiting list, joining requires an accurate email address that you control. We use it to confirm your place, send product updates, and (if you used a referral link) attribute referrals. Joining a waiting list does not create a paid subscription by itself.",
-            "Any promotional price or credit bonus we offer applies only on the terms shown on the site at the time you subscribe, and only for as long as that offer is published. Promotions may be changed or withdrawn for new subscriptions at any time.",
+            "You need an account to use the studio. Sign-in is handled by our authentication provider. Use an email address you control, keep your sign-in details safe, and tell us quickly if you think someone else has accessed your account. You are responsible for what happens under your account.",
+            "If you open an account for a company or other organization, you confirm that you are allowed to accept these Terms on its behalf.",
+            "We send important account and billing information by email. Please keep your email address up to date.",
           ],
         },
         {
           number: "3.",
-          heading: "Membership and accounts",
+          heading: "Plans: Free and Pro",
           body: [
-            "Full use of the studio requires registration with an accurate email address. You may not use someone else's email or an address that violates third-party rights.",
-            "Email is our primary way to reach you (system updates, product news, account status and support). You are responsible for reading those messages. We are not responsible if you miss information because you ignored or filtered our emails.",
-            "You must keep your login credentials confidential and are responsible for all activity under your account. Notify us promptly at the contact email below if you become aware of unauthorized access. We are not liable for unauthorized use of your account that results from your failure to safeguard credentials.",
-            "If you sign up on behalf of an employer or organization, that entity is the account owner and you warrant that you have authority to bind them to these Terms.",
+            "Free: every account can create one complete ebook, once. You can read it in full in the studio. Downloading or exporting files (PDF, EPUB, DOCX and the full book pack), creating more books, extra cover runs, regeneration and the coloring book studio require Pro.",
+            `Pro: one plan, sold as a monthly subscription in several credit tiers. The current tiers are ${tierList}. Every tier includes the same features; only the number of credits differs. Prices and tiers are shown on our Pricing page and at checkout, and the price you see at checkout is the one you pay.`,
           ],
         },
         {
           number: "4.",
-          heading: "Account ownership",
+          heading: "How credits work",
           body: [
-            "You may request a transfer of account ownership by contacting us and updating account information. Once transferred, you may no longer claim ownership of that account.",
-            "If ownership is disputed, we may, to the extent we reasonably can, determine the rightful owner or suspend the account until the parties resolve the dispute. Outstanding amounts remain payable by the rightful owner.",
+            "Each paid month, your credit balance is reset to the amount of your tier. Unused credits do not roll over to the next month, and they have no cash value. Credits cannot be transferred, sold or exchanged for money.",
+            `Credits are used when you ask the Service to do work. On Pro, a new ebook costs a fixed number of credits that depends on its format: ${bookPrices}. An extra run of three covers costs ${COVER_RUN_CREDITS} credits. Regenerating a single chapter costs ${CHAPTER_REWRITE_CREDITS} credits.`,
+            `Regenerating a whole finished ebook rewrites every chapter from the same outline and keeps its title, subtitle and cover. It costs: ${regenPrices}.${
+              noRegenFormats.length > 0
+                ? ` Whole-book regeneration is not available for ${noRegenFormats.join(" and ")}s.`
+                : ""
+            } When you regenerate a chapter, you can switch back to its previous version for free.`,
+            "Credits are taken when an action starts. If a book cannot be created, or a regeneration or cover run fails, the work is rolled back and the credits are returned to your balance automatically. If a book stops partway through writing, you can resume it without paying again. If you stop a whole-book regeneration yourself after it has started writing, the chapters already rewritten keep their new text and the credits are not returned.",
+            "We may change the credit price of an action for the future. The price that applies is the one shown when you start the action.",
           ],
         },
         {
           number: "5.",
-          heading: "Payments, plans and refunds",
+          heading: "Billing, upgrades and cancellation",
           body: [
-            "A free account includes one ebook, written in full and readable in the studio, with no card required. It does not include exporting files. Exporting, further books, the coloring studio and other paid features require a paid subscription (or other paid package we may offer). Plans start from the prices shown on our Pricing page.",
-            "Subscriptions renew automatically each billing cycle until cancelled. One-time credit or add-on purchases, if offered, are billed when purchased.",
-            "Because generation and hosting costs are incurred when you use the Service, we do not offer partial or full refunds on subscriptions or credit purchases, except where required by applicable law.",
-            "We may change plan prices and terms. Changes will be posted on the site. Price changes for an active subscription typically apply from the next renewal, unless otherwise stated or required by law.",
+            "Pro renews automatically every month on the same date until you cancel. Payments are processed by our payment provider, Stripe.",
+            "You can move up to a bigger tier at any time. The upgrade applies immediately: you pay the price difference for the days left in the current month, and you receive the matching share of the extra credits for those same days. Your renewal date does not change, and at the next renewal your balance resets to the new tier.",
+            "There is no self-serve move down to a smaller tier. To switch to a smaller tier, cancel and subscribe again to the tier you want once your current month has ended.",
+            "You can cancel at any time from your account settings. Pro then stays active until the end of the month you already paid for, and does not renew. Until that date you can undo the cancellation and keep your plan. When Pro ends, any unused credits expire and your account returns to the Free plan.",
+            "If a renewal payment fails, Stripe will try again for a while. Pro stays open during that time, but the new month starts with no credits until the payment goes through. If the payment never succeeds, Pro ends.",
+            "We may change Pro prices or tiers. A price change for an existing subscription never applies to a month you have already paid for, and we will tell you before it applies to you.",
           ],
         },
         {
           number: "6.",
-          heading: "Credits and generated content",
+          heading: "Refunds and chargebacks",
           body: [
-            "Paid plans may include a monthly credit allowance. Credits refresh each billing period and do not roll over unless we explicitly say otherwise. Regenerating chapters, covers or books may consume credits as described in the product.",
-            "Subject to these Terms and applicable law, you own the ebooks and covers you generate and may sell them commercially under the commercial licence included with paid plans. You remain responsible for reviewing output, ensuring it is lawful, and that publishing it does not infringe others' rights.",
-            "You must not use the Service to generate illegal, defamatory, fraudulent or abusive content, or to impersonate a real person without authority.",
+            "Because generation costs are incurred as soon as you use the Service, payments are not refundable, except where the law requires a refund. This does not affect any rights you have as a consumer under the law of your country.",
+            "Failed generations are not charged: their credits are returned automatically, as described above.",
+            "If a payment is refunded in full, the credits it bought are removed from your balance. If you dispute a payment with your bank or card issuer (a chargeback), your credit balance is set to zero while the dispute is open, and we may suspend the account.",
           ],
         },
         {
           number: "7.",
-          heading: "Cancellation and termination by you",
-          body: "You may cancel a subscription at any time through your account or by contacting us. To avoid being billed for the next cycle, cancel before the renewal date. Access typically continues until the end of the period already paid for.",
+          heading: "Fair use and limits",
+          body: [
+            "To keep the Service fast and reliable for everyone, some actions are limited per hour. For example, file exports are currently limited to a few per hour (about five), and generations and regenerations have their own hourly limits. If you reach a limit, wait a little and try again. Nothing in the Service is unlimited.",
+            "Download links for exported files are temporary. Download your files and keep your own copies.",
+          ],
         },
         {
           number: "8.",
-          heading: "Disclaimer of warranties",
+          heading: "Acceptable use",
           body: [
-            'THE SERVICES AND MATERIALS ARE PROVIDED "AS IS" AND "AS AVAILABLE" WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.',
-            "We do not warrant that the Services will meet your requirements, be uninterrupted, timely, secure or error-free, or that results (including generated text, covers or files) will be accurate, reliable or suitable for any particular store or audience. You use the Services and download materials at your own risk.",
-            "Some jurisdictions do not allow certain warranty exclusions; some of the above may not apply to you.",
+            "You must not use the Service to create or publish content that is illegal, sexual content involving minors, hateful or harassing, defamatory, fraudulent or deceptive, or that infringes someone else's copyright, trademark or privacy.",
+            "You must not use the Service to impersonate a real person or brand, to pass off generated text as the work of a real author who did not write it, or to produce spam or mass low-quality content in breach of the rules of the stores where you publish.",
+            "You must not try to break, overload or get around the Service's security, limits or billing, share your account to resell access, or use automated tools to access the Service except through the normal interface.",
           ],
         },
         {
           number: "9.",
-          heading: "Limitation of liability",
+          heading: "Your content and ownership",
           body: [
-            "TO THE MAXIMUM EXTENT PERMITTED BY LAW, WE AND OUR AFFILIATES ARE NOT LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL OR PUNITIVE DAMAGES, OR ANY LOSS OF PROFITS, DATA OR USE, ARISING FROM YOUR USE OF THE SITE OR SERVICES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.",
-            "We are not liable for third-party platforms (for example Amazon KDP, Etsy or payment processors) or for outcomes of commercial transactions you run with files exported from the Service.",
-            "Some jurisdictions do not allow certain liability limits; some of the above may not apply to you.",
+            "You keep the rights to what you bring to the Service (your ideas, notes and edits). Between you and us, you own the ebooks, covers and coloring pages you create with the Service, and we do not claim ownership of them.",
+            "With a Pro plan you may use, publish and sell what you create commercially, on any store or website, without paying royalties to us.",
+            "Content is generated by artificial intelligence. It can contain mistakes, and similar ideas can produce similar text or images for other users. You are responsible for reviewing what you publish, checking facts, and making sure it is lawful, does not infringe anyone's rights, and follows the rules of the stores where you sell it (some stores ask you to disclose AI-generated content).",
+            "You give us permission to store, process and display your content only as needed to run the Service for you: to generate, save, show and export your books. We do not publish your books or sell them.",
           ],
         },
         {
           number: "10.",
-          heading: "Indemnification",
-          body: "You agree to defend, indemnify and hold us and our affiliates harmless from claims, liabilities and expenses (including reasonable attorneys' fees) arising from your use or misuse of the site, your content, or your breach of these Terms. We may assume exclusive defense of any matter subject to indemnification; you will cooperate with us.",
+          heading: "Deleting your account",
+          body: [
+            "You can delete your account from your account settings. If you have an active Pro plan that still renews, you need to cancel it first. Deleting your account closes it for good: you can no longer sign in, open your books or download your files, and if Pro was still running until the end of a cancelled month, it ends right away without a refund. Download anything you want to keep before deleting.",
+            `To have the books and other data linked to your account erased from our database as well, email ${site.contactEmail}. Our Privacy Policy explains what we keep and why.`,
+          ],
         },
         {
           number: "11.",
-          heading: "International use",
-          body: "The site may be accessible worldwide. We do not represent that the Services are appropriate or available everywhere. You are responsible for complying with local laws. Offers are void where prohibited.",
+          heading: "Suspension and termination by us",
+          body: [
+            "We may suspend or close an account that breaks these Terms, that we reasonably believe is involved in fraud or abuse, or where the law requires it. Where it is reasonable, we will tell you why and give you a chance to fix the problem first.",
+            "If we close the Service as a whole, we will give signed-in users reasonable notice by email so they can download their files.",
+          ],
         },
         {
           number: "12.",
-          heading: "Termination by us",
+          heading: "No guarantee of results",
           body: [
-            "We may suspend or terminate your access, with or without notice, for any reason including breach of these Terms, suspected fraud, abuse or illegal activity. We may refer such activity to law enforcement.",
-            "On termination, your right to use the Services ends immediately. We may deactivate or delete your account and related files. We are not liable for damages arising from suspension or termination.",
+            "We sell a tool to create books, not a promise of income. We do not guarantee that a book made with the Service will sell, earn any amount, rank in any store, or be accepted by any marketplace.",
+            'The Service is provided "as is" and "as available". We work to keep it running and accurate, but we do not guarantee that it will always be available, error-free, or that generated content will be accurate or suitable for a particular purpose.',
           ],
         },
         {
           number: "13.",
-          heading: "Notices",
-          body: `Notices to us must be sent by email to ${site.contactEmail}. Notices to you may be sent to the email on your account, or shown on the site. Site-wide notices count as notice when posted or sent.`,
+          heading: "Limitation of liability",
+          body: [
+            "To the maximum extent the law allows, we are not liable for indirect or consequential losses, such as lost profits, lost sales or lost data, arising from your use of the Service.",
+            "We are not responsible for third-party platforms you use with your files, such as online stores and marketplaces, or for their decisions about your books.",
+            "Nothing in these Terms limits liability that cannot be limited by law, or your statutory rights as a consumer.",
+          ],
         },
         {
           number: "14.",
-          heading: "Entire agreement and miscellaneous",
+          heading: "Your responsibility to us",
+          body: "If someone makes a claim against us because of content you published or because you broke these Terms, you agree to cover the reasonable costs that result, to the extent the law allows.",
+        },
+        {
+          number: "15.",
+          heading: "General",
           body: [
-            "These Terms are the entire agreement between you and us regarding the Services and supersede prior agreements on that subject. They may only be amended in a writing we accept, or by updated Terms posted on this page.",
-            "If any part of these Terms is held invalid, the rest remains in effect. Our failure to enforce a provision is not a waiver. You may not assign your rights under these Terms without our consent; we may assign ours. Force majeure events excuse delay or non-performance beyond our reasonable control.",
-            "Any claim you bring against us related to these Terms or the Services must be filed within one year after it arises, or it is waived, to the extent allowed by law.",
+            `Notices to us must be sent by email to ${site.contactEmail}. We send notices to the email address on your account.`,
+            "These Terms are the whole agreement between you and us about the Service. If part of them is found invalid, the rest still applies. If we do not enforce a term right away, we can still enforce it later. You may not transfer your account or these Terms to someone else without our agreement.",
+            "We are not responsible for delays or failures caused by events outside our reasonable control, such as outages at our hosting, payment or AI providers.",
           ],
         },
       ]}

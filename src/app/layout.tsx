@@ -3,6 +3,7 @@ import { Analytics } from "@vercel/analytics/next";
 import { ClerkProvider } from "@clerk/nextjs";
 import { Caveat, DM_Sans, Source_Serif_4, Space_Grotesk } from "next/font/google";
 import { site } from "@/lib/site";
+import { DEFAULT_DESCRIPTION, DEFAULT_TITLE, jsonLd } from "@/lib/seo";
 import "./globals.css";
 
 const dmSans = DM_Sans({
@@ -34,10 +35,10 @@ const caveat = Caveat({
 export const metadata: Metadata = {
   metadataBase: new URL(site.url),
   title: {
-    default: `${site.name}: ${site.tagline} (AI ebook generator)`,
+    default: DEFAULT_TITLE,
     template: `%s | ${site.name}`,
   },
-  description: site.description,
+  description: DEFAULT_DESCRIPTION,
   applicationName: site.name,
   keywords: [
     "AI ebook generator",
@@ -47,18 +48,20 @@ export const metadata: Metadata = {
     "lead magnet generator",
     "coloring book generator",
   ],
+  // Pages that set their own openGraph/twitter (src/lib/seo.ts pageMetadata)
+  // replace these whole objects, image included, so the helper repeats it.
   openGraph: {
     type: "website",
     siteName: site.name,
-    url: site.url,
-    title: `${site.name}: ${site.tagline}`,
-    description: site.description,
+    url: "/",
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
   },
   twitter: {
     card: "summary_large_image",
     site: site.twitter,
-    title: `${site.name}: ${site.tagline}`,
-    description: site.description,
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
   },
   robots: { index: true, follow: true },
   icons: {
@@ -75,18 +78,16 @@ const structuredData = {
       name: site.name,
       url: site.url,
       logo: `${site.url}/apple-icon`,
-      description: site.description,
+      description: DEFAULT_DESCRIPTION,
       email: site.contactEmail,
     },
     {
+      // No SearchAction: the site has no search page for it to point to.
       "@type": "WebSite",
       name: site.name,
       url: site.url,
-      potentialAction: {
-        "@type": "SearchAction",
-        target: `${site.url}/blog?q={search_term_string}`,
-        "query-input": "required name=search_term_string",
-      },
+      description: DEFAULT_DESCRIPTION,
+      publisher: { "@type": "Organization", name: site.name },
     },
   ],
 };
@@ -125,7 +126,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <script
             type="application/ld+json"
             suppressHydrationWarning
-            dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}
+            dangerouslySetInnerHTML={{ __html: jsonLd(structuredData) }}
           />
           {children}
           <Analytics />

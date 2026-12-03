@@ -1,14 +1,15 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "@/lib/seo";
 import Link from "next/link";
 import { ArrowUpRight, Calculator, FileText } from "lucide-react";
 import { Cta } from "@/components/sections/cta";
 
-export const metadata: Metadata = {
-  title: "Free tools for authors",
+export const metadata: Metadata = pageMetadata({
+  title: "Free Self-Publishing Tools for KDP Authors",
   description:
-    "Free calculators for self-publishers: estimate Amazon KDP royalties per sale and convert a word count into a realistic page count before you publish.",
-  alternates: { canonical: "/tools" },
-};
+    "Free calculators for self-publishers: estimate Amazon KDP royalties per sale and turn a word count into a realistic page count before you publish.",
+  path: "/tools",
+});
 
 export const tools = [
   {

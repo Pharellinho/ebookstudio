@@ -2,6 +2,7 @@ import Link from "next/link";
 import { landingOnly } from "@/components/site-header";
 import { Logo } from "@/components/logo";
 import { site } from "@/lib/site";
+import { formats } from "@/lib/content";
 
 const columns = [
   {
@@ -14,11 +15,22 @@ const columns = [
     ],
   },
   {
+    title: "Ebook formats",
+    links: [
+      { label: "All ebook types", href: "/ebook-types" },
+      ...formats.map((format) => ({
+        label: format.name,
+        href: `/ebook-types/${format.slug}`,
+      })),
+    ],
+  },
+  {
     title: "Resources",
     links: [
       { label: "Blog", href: "/blog" },
       { label: "Free tools", href: "/tools" },
-      { label: "Ebook types", href: "/ebook-types" },
+      { label: "KDP royalty calculator", href: "/tools/kdp-royalty-calculator" },
+      { label: "Word count to pages", href: "/tools/word-count-to-pages" },
     ],
   },
   {
@@ -40,7 +52,7 @@ const columns = [
 export function SiteFooter() {
   return (
     <footer className="border-t border-border bg-background">
-      <div className="container-page grid gap-10 py-14 md:grid-cols-[1.5fr_repeat(4,1fr)]">
+      <div className="container-page grid gap-10 py-14 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-[1.5fr_repeat(5,1fr)]">
         <div className="max-w-xs">
           <Logo />
           <p className="mt-4 text-sm leading-relaxed text-muted-foreground">
