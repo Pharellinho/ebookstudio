@@ -86,19 +86,19 @@ export default async function DashboardPage() {
         )}
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-3 gap-2 sm:gap-4">
         <StatCard
-          label="Total ebooks"
+          label="Ebooks"
           value={stats.totalBooks}
           icon={BookOpen}
         />
         <StatCard
-          label="Chapters generated"
+          label="Chapters"
           value={stats.chaptersGenerated}
           icon={Layers}
         />
         <StatCard
-          label="Words written"
+          label="Words"
           value={stats.wordsWritten}
           icon={PenLine}
         />
@@ -205,21 +205,20 @@ function StatCard({
   value: number;
   icon: typeof BookOpen;
 }) {
+  /* Small on purpose: three numbers in one row, on a phone too. */
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-border/80 bg-background p-5 shadow-[0_4px_20px_rgba(0,0,0,0.04)]">
-      <span className="inline-flex size-9 items-center justify-center rounded-xl bg-primary/15 text-primary-strong">
+    <div className="flex items-center gap-3 rounded-2xl border border-border/80 bg-background px-3 py-3 shadow-[0_4px_20px_rgba(0,0,0,0.04)] sm:px-4">
+      <span className="hidden size-9 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary-strong sm:inline-flex">
         <Icon className="size-4" aria-hidden="true" />
       </span>
-      <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        {label}
-      </p>
-      <p className="mt-1 font-display text-3xl font-extrabold tracking-tight">
-        {value}
-      </p>
-      <Icon
-        className="pointer-events-none absolute -right-3 -bottom-3 size-24 text-primary/10"
-        aria-hidden="true"
-      />
+      <div className="min-w-0">
+        <p className="font-display text-xl font-extrabold leading-tight tracking-tight tabular-nums sm:text-2xl">
+          {value.toLocaleString("en-US")}
+        </p>
+        <p className="truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          {label}
+        </p>
+      </div>
     </div>
   );
 }
