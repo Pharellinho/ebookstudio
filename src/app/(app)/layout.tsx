@@ -81,6 +81,7 @@ export default async function AppLayout({
         email={profile.email}
         plan={profile.billing.plan}
         credits={profile.billing.creditsBalance}
+        freeBookUsed={profile.billing.freeBookUsed}
       />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <main id="app-main" className="flex-1 overflow-y-auto p-6 lg:p-8">

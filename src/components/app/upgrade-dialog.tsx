@@ -30,6 +30,7 @@ export function UpgradeTrigger({
     <>
       <a
         href="/upgrade"
+        aria-haspopup="dialog"
         className={className}
         onClick={(event) => {
           if (!dialog.current) return;
@@ -116,6 +117,7 @@ export function UpgradeTrigger({
           <Link
             href={`/upgrade?credits=${tier.credits}`}
             prefetch={false}
+            onClick={() => dialog.current?.close()}
             className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-primary px-5 py-3.5 text-base font-extrabold text-on-primary transition-colors hover:bg-primary-strong"
           >
             <Zap className="size-4" aria-hidden="true" />
@@ -123,6 +125,7 @@ export function UpgradeTrigger({
           </Link>
           <Link
             href="/pricing"
+            onClick={() => dialog.current?.close()}
             className="mt-3 flex items-center justify-center gap-1 text-sm font-semibold text-primary-strong underline-offset-4 hover:underline"
           >
             Compare all plans
