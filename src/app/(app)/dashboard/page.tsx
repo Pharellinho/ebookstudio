@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { BookCardActions, type DeleteNote } from "@/components/app/book-card-actions";
 import { PendingIdeaBanner } from "@/components/app/pending-idea-banner";
+import { ResumeStalledBooks } from "@/components/app/resume-stalled-books";
 import {
   BookOpen,
   Layers,
@@ -11,7 +12,13 @@ import {
 } from "lucide-react";
 import { getCurrentProfile } from "@/lib/auth/session";
 import { DEFAULT_TIER } from "@/lib/billing/plans";
-import { getUserBookStats, listBooksForUser, type BookRow } from "@/lib/books";
+import {
+  getUserBookStats,
+  listBooksForUser,
+  listedStatus,
+  writingStalled,
+  type BookRow,
+} from "@/lib/books";
 import { getFormat } from "@/lib/generation/prompts";
 import { UpgradeTrigger } from "@/components/app/upgrade-dialog";
 
@@ -105,6 +112,8 @@ export default async function DashboardPage() {
       </div>
 
       <section>
+        {/* A book whose background writing broke off goes on from here. */}
+        <ResumeStalledBooks bookIds={books.filter((book) => writingStalled(book)).map((book) => book.id)} />
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="font-display text-xl font-bold">Recent projects</h2>
           <Link
@@ -155,7 +164,7 @@ export default async function DashboardPage() {
             const card = (
               <>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-primary-strong">
-                  {format?.name ?? book.format_slug} · {book.regen_op ? "Regenerating" : book.status}
+                  {format?.name ?? book.format_slug} · {book.regen_op ? "Regenerating" : listedStatus(book)}
                 </p>
                 <p className="mt-2 font-display text-base font-bold line-clamp-2">
                   {book.title ?? book.idea}
@@ -171,6 +180,8 @@ export default async function DashboardPage() {
                 bookId={book.id}
                 title={cardTitle}
                 note={deleteNoteFor(book, freeBookSpent)}
+                /* Opens on its writing page (the last link below), which has Stop. */
+                stoppable={book.format_slug !== "coloring-book" && book.status !== "ready" && !book.regen_op}
               >
                 {book.format_slug === "coloring-book" ? (
                   <Link href={`/coloring/${book.id}`} className={cardClass}>

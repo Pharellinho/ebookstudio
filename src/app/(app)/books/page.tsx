@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { BookCardActions, type DeleteNote } from "@/components/app/book-card-actions";
+import { ResumeStalledBooks } from "@/components/app/resume-stalled-books";
 import { UpgradePanel } from "@/components/app/upgrade-panel";
 import { Lock, Plus } from "lucide-react";
 import { getCurrentProfile } from "@/lib/auth/session";
-import { listBooksForUser, type BookRow } from "@/lib/books";
+import { listBooksForUser, listedStatus, writingStalled, type BookRow } from "@/lib/books";
 import { getFormat } from "@/lib/generation/prompts";
 import { UpgradeTrigger } from "@/components/app/upgrade-dialog";
 
@@ -47,6 +48,8 @@ export default async function BooksPage() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-8">
+      {/* A book whose background writing broke off goes on from here. */}
+      <ResumeStalledBooks bookIds={books.filter((book) => writingStalled(book)).map((book) => book.id)} />
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl font-extrabold tracking-tight">
@@ -96,6 +99,8 @@ export default async function BooksPage() {
             const cardClass =
               "flex h-full flex-col rounded-2xl border-2 border-border bg-background p-5 pb-12 transition-all hover:border-foreground hover:shadow-sm";
             const cardTitle = book.title ?? "Untitled draft";
+            // Between two slices of background writing the book is "writing", not a draft.
+            const shown = listedStatus(book);
             const card = (
               <>
                 <div className="flex items-center justify-between gap-2">
@@ -106,14 +111,14 @@ export default async function BooksPage() {
                     className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${
                       book.regen_op
                         ? "border-primary/40 bg-primary-soft text-primary-strong"
-                        : book.status === "ready"
+                        : shown === "ready"
                         ? "border-foreground bg-primary/20"
-                        : book.status === "failed"
+                        : shown === "failed"
                           ? "border-destructive/40 bg-destructive/10 text-destructive"
                           : "border-border bg-muted"
                     }`}
                   >
-                    {book.regen_op ? "Regenerating" : (statusLabel[book.status] ?? book.status)}
+                    {book.regen_op ? "Regenerating" : (statusLabel[shown] ?? shown)}
                   </span>
                 </div>
                 <h2 className="mt-3 font-display text-lg font-bold line-clamp-2">
@@ -134,6 +139,8 @@ export default async function BooksPage() {
                 bookId={book.id}
                 title={cardTitle}
                 note={deleteNoteFor(book, freeBookSpent)}
+                /* Opens on its writing page (the last link below), which has Stop. */
+                stoppable={book.format_slug !== "coloring-book" && book.status !== "ready" && !book.regen_op}
               >
                 {book.format_slug === "coloring-book" ? (
                   /* A coloring book lives in its own studio from the first

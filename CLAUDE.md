@@ -73,11 +73,13 @@ not "an AI ebook generator". Current tagline: *Create once, get paid forever*.
 Any marketing copy you write must hold that line. Competitor reference is getebook.ai
 for UX only — never copy their visual identity.
 
-## State of the repo (as of 3 Dec 2026)
+## State of the repo (as of 4 Dec 2026)
 
-**Live since 3 Dec 2026.** `main` = `credits-wip` = `7202514`, deployed to Vercel
-production: credits system, Settings page, paid regeneration, honest pricing,
-rewritten Terms/Privacy, per-page SEO metadata, format guides, expanded blog.
+**Live since 3 Dec 2026.** `main` = `credits-wip`, deployed to Vercel production.
+Launched with `7202514`: credits system, Settings page, paid regeneration, honest
+pricing, rewritten Terms/Privacy, per-page SEO metadata, format guides, expanded
+blog. Deployed 4 Dec 2026: compact dashboard, "Get Pro" tier dialog, mobile
+drawer menu, background book writing (below).
 `landing-live` is still at the old `eb24e06`. Production database has migrations
 0016–0018 (applied 3 Dec 2026); a copy of profiles/books/chapters taken just before
 is in schema `backup_20261203` (drop it once the launch is confirmed stable).
@@ -87,7 +89,7 @@ against 0016 plan values once a Pro account exists).
 Stripe LIVE keys (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`) are set on Vercel,
 Production only. `CLERK_WEBHOOK_SIGNING_SECRET` is NOT set yet (only needed for
 `user.deleted` cleanup). Vercel Preview deployments use the PRODUCTION Supabase.
-No real end-to-end payment has been run in live mode yet.
+A first real live payment (Pharell's own) went through on 3 Dec 2026.
 
 **Credits model.** Plans are `free` | `pro`. Pro is one plan sold in
 six monthly tiers (`CREDIT_TIERS` in `src/lib/billing/plans.ts`: $29/300 … $99/2000).
@@ -101,6 +103,18 @@ on 2 Dec 2026: cover run (3 covers) 15 credits, coloring book 40, single-chapter
 regeneration 5; whole-book regeneration at getebook's prices (lead magnet 13,
 research report 15, how-to 18, workbook 18, course 23, novel 30). A measured
 OpenAI cost test (~$5) to re-check these margins is postponed, not cancelled.
+
+**Background writing (4 Dec 2026).** A book keeps writing after the author
+leaves the page. `POST /api/books/[id]/generate` writes at most 3 chapters per
+call inside `after()`, then hands the book over (`run_id = "next:<uuid>"`) and
+calls itself with a signed `PUT` (`src/lib/generation/continue-token.ts`, HMAC
+from `RATE_LIMIT_SALT`, which must exist in Production; `src/middleware.ts`
+lets that PUT through Clerk). Only production chains (`VERCEL_ENV=production`,
+to `site.url`); elsewhere, and if a chain breaks, the book continues when the
+author opens it or the dashboard. Stop writes a lasting `cancel:` mark, and
+automatic claims (`auto: true`) are refused after it. Credits are charged once,
+at `POST /api/books`; generate never charges. Rules: `writingWanted` /
+`writingStalled` in `src/lib/books.ts`.
 
 **Shipped 3 Dec 2026:** migrations 0016–0018 applied to production before the code.
 

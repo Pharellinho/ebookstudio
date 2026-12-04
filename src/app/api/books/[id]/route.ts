@@ -4,10 +4,14 @@ import {
   deleteBookForUser,
   getBookForUser,
   isRunStale,
+  listChapterBodies,
+  listChapterHeads,
   listChapters,
   rewriteLocked,
+  runIsLive,
   settleExpiredRewrites,
   updateBook,
+  writingWanted,
 } from "@/lib/books";
 import { resolveTheme, themesForFormat } from "@/lib/book-design";
 import { COVER_AUTHOR_MAX } from "@/lib/cover-rules";
@@ -25,7 +29,17 @@ type Params = { params: Promise<{ id: string }> };
    maxDuration (300 s) plus a margin, as in coloring-pages.ts. */
 const COLORING_DRAW_WINDOW_MS = 6 * 60 * 1000;
 
-export async function GET(_request: Request, { params }: Params) {
+/* At most this many positions in `have`: more than any outline holds. */
+const WATCH_HAVE_MAX = 200;
+
+/**
+ * GET → { book, chapters }
+ * GET ?watch=1&have=0,1,2 → the slim form the writing page polls while the
+ * book is written in the background: the book's state, every chapter's
+ * head, and the text only of finished chapters whose position is not in
+ * `have` (the ones the page already shows). Earlier versions are never read.
+ */
+export async function GET(request: Request, { params }: Params) {
   const { userId } = await auth();
   if (!userId) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -37,16 +51,58 @@ export async function GET(_request: Request, { params }: Params) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
 
+  const searchParams = new URL(request.url).searchParams;
+  if (searchParams.get("watch") === "1" && book.format_slug !== "coloring-book") {
+    const heads = await listChapterHeads(book.id);
+    const have = new Set(
+      (searchParams.get("have") ?? "")
+        .split(",")
+        .slice(0, WATCH_HAVE_MAX)
+        .map((value) => value.trim())
+        .filter((value) => /^\d{1,6}$/.test(value))
+        .map(Number),
+    );
+    const bodies = await listChapterBodies(
+      heads
+        .filter((head) => head.status === "ready" && !have.has(head.position))
+        .map((head) => head.id),
+    );
+    const running = runIsLive(book, heads);
+    return NextResponse.json({
+      book: {
+        id: book.id,
+        status: book.status,
+        running,
+        continuing: !running && writingWanted(book, heads),
+        error: book.error,
+        regenerating: Boolean(book.regen_op),
+        regenStarted: book.regen_started === true,
+      },
+      chapters: heads.map((head) => ({
+        id: head.id,
+        position: head.position,
+        title: head.title,
+        status: head.status,
+        updatedAt: head.updated_at,
+        ...(head.status === "ready"
+          ? bodies.has(head.id)
+            ? { body: bodies.get(head.id) }
+            : {}
+          : { body: "" }),
+      })),
+    });
+  }
+
   /* A chapter regeneration the platform killed is refunded here, once its
      lock has expired, before the chapters are read. */
   if (book.format_slug !== "coloring-book") await settleExpiredRewrites(book.id, userId);
   const chapters = await listChapters(book.id);
-  /* Still being written right now (by any tab, or by a run finishing the
-     chapter it holds), by the same definition the generate route uses. The
-     writing page polls this while a run it does not hold is going on. */
-  const running =
-    ((book.status === "outlining" || book.status === "writing") && !isRunStale(book.updated_at)) ||
-    chapters.some((chapter) => chapter.status === "writing" && !isRunStale(chapter.updated_at));
+  /* Still being written right now (by any tab, by the server's continuation,
+     or by a run finishing the chapter it holds), by the same definition the
+     generate route uses. The writing page polls this while a run it does
+     not hold is going on. */
+  const running = runIsLive(book, chapters);
+  const coloring = book.format_slug === "coloring-book";
 
   return NextResponse.json({
     book: {
@@ -56,7 +112,10 @@ export async function GET(_request: Request, { params }: Params) {
       title: book.title,
       subtitle: book.subtitle,
       status: book.status,
-      running: book.format_slug === "coloring-book" ? false : running,
+      running: coloring ? false : running,
+      /* Nobody is writing it, and it should go on without a click (a
+         hand-over nobody picked up, a run that died, a book never started). */
+      continuing: coloring ? false : !running && writingWanted(book, chapters),
       outline: book.outline,
       coverUrl: book.cover_url,
       error: book.error,

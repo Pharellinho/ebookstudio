@@ -5,8 +5,19 @@ import { randomUUID } from "crypto";
 import { ArrowRight } from "lucide-react";
 import { ScribeFlow, type ResumeBook } from "@/components/app/scribe-flow";
 import { UpgradePanel } from "@/components/app/upgrade-panel";
+import { ResumeStalledBooks } from "@/components/app/resume-stalled-books";
 import { getCurrentProfile } from "@/lib/auth/session";
-import { getBookForUser, isRunStale, listBooksForUser, listChapters } from "@/lib/books";
+import {
+  getBookForUser,
+  isRunStale,
+  isStopMark,
+  listBooksForUser,
+  listChapters,
+  listedStatus,
+  runIsLive,
+  writingStalled,
+  writingWanted,
+} from "@/lib/books";
 import { signCoverArt } from "@/lib/covers";
 import { getFormat } from "@/lib/generation/prompts";
 
@@ -26,11 +37,10 @@ async function loadResumeBook(bookId: string, userId: string): Promise<ResumeBoo
   const chapters = await listChapters(book.id);
   const outline = book.outline?.chapters ?? [];
   if (outline.length === 0 && chapters.length === 0) return null;
-  /* Still being written somewhere (another tab, or a run finishing the
-     chapter it started): the page must not call that "paused". */
-  const running =
-    ((book.status === "outlining" || book.status === "writing") && !isRunStale(book.updated_at)) ||
-    chapters.some((chapter) => chapter.status === "writing" && !isRunStale(chapter.updated_at));
+  /* Still being written somewhere (another tab, the server's continuation,
+     or a run finishing the chapter it started): the page must not call that
+     "paused". */
+  const running = runIsLive(book, chapters);
   /* A book that already has a cover (the welcome one, or one from the
      studio) shows it, and never asks for another welcome cover. */
   const candidates = book.cover_candidates ?? [];
@@ -46,6 +56,12 @@ async function loadResumeBook(bookId: string, userId: string): Promise<ResumeBoo
     id: book.id,
     status: book.status,
     running,
+    /* Nobody is writing it and it should go on by itself (a hand-over
+       nobody picked up, a run that died, a book never started): the page
+       picks it up as soon as it opens. */
+    continuing: !running && writingWanted(book, chapters),
+    // Why the last run failed, so a returning author sees the reason.
+    failure: book.status === "failed" ? book.error : null,
     regenerating,
     // A regenerated book keeps its cover: never a welcome cover.
     hasCover: regenerating || Boolean(coverPath),
@@ -111,6 +127,17 @@ export default async function CreatePage({ searchParams }: Props) {
     const unfinished = books?.find(
       (book) => book.status !== "ready" && book.format_slug !== "coloring-book" && !book.regen_op,
     );
+    /* Leaving the writing page no longer stops a book: it may well still be
+       written in the background (a run holds it, or it is between two
+       slices), or its run broke off in the last day and opening it picks the
+       writing up again. "Where it stopped" would describe something that
+       did not happen. After a Stop, or left alone for over a day, it waits
+       for the author. */
+    const beingWritten =
+      unfinished !== undefined &&
+      (listedStatus(unfinished) === "writing" || unfinished.status === "outlining") &&
+      !isStopMark(unfinished.run_id) &&
+      (!isRunStale(unfinished.updated_at) || writingStalled(unfinished));
     /* The free book is the one no credits paid for. Deleted, it is gone
        for good, and "yours to read" would no longer be true. */
     const freeBookKept = books
@@ -118,6 +145,12 @@ export default async function CreatePage({ searchParams }: Props) {
       : null;
     return (
       <div className="mx-auto max-w-3xl space-y-4">
+        {/* A run that broke off is picked up from here too, as from the
+            dashboard, so "still writing" stays true (the server refuses it
+            after a Stop). */}
+        <ResumeStalledBooks
+          bookIds={unfinished && beingWritten && writingStalled(unfinished) ? [unfinished.id] : []}
+        />
         {unfinished ? (
           <section className="rounded-2xl border border-primary/30 bg-primary-soft p-6">
             <p className="text-[10px] font-bold uppercase tracking-wide text-primary-strong">
@@ -127,14 +160,15 @@ export default async function CreatePage({ searchParams }: Props) {
               {unfinished.title ?? unfinished.outline?.title ?? "Untitled book"}
             </p>
             <p className="mt-2 max-w-xl text-sm text-muted-foreground">
-              Scribe hasn&apos;t finished it yet. Every finished chapter is saved: pick it up
-              where it stopped.
+              {beingWritten
+                ? "Scribe is still writing it in the background. Every finished chapter is saved: open it to follow along."
+                : "Scribe hasn't finished it yet. Every finished chapter is saved: pick it up where it stopped."}
             </p>
             <Link
               href={`/create?resume=${unfinished.id}`}
               className="mt-5 inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-extrabold text-on-primary hover:bg-primary-strong"
             >
-              Continue writing
+              {beingWritten ? "Open your book" : "Continue writing"}
               <ArrowRight className="size-4" aria-hidden="true" />
             </Link>
           </section>

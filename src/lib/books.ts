@@ -196,6 +196,35 @@ export async function listChapters(bookId: string): Promise<ChapterRow[]> {
   return (data as ChapterRow[]) ?? [];
 }
 
+export type ChapterHead = Pick<ChapterRow, "id" | "position" | "title" | "status" | "updated_at">;
+
+/* The writing page polls a book every few seconds while it is written in
+   the background. listChapters reads every column, earlier versions
+   included: megabytes a minute for a long book. These two read only what
+   the page shows, and the bodies only of the chapters it does not have. */
+export async function listChapterHeads(bookId: string): Promise<ChapterHead[]> {
+  const { data, error } = await admin()
+    .from("chapters")
+    .select("id, position, title, status, updated_at")
+    .eq("book_id", bookId)
+    .order("position", { ascending: true });
+
+  if (error) throw new Error(error.message);
+  return (data as ChapterHead[]) ?? [];
+}
+
+/** The text of these chapters, by id. Callers pass ids of a book the user owns. */
+export async function listChapterBodies(ids: string[]): Promise<Map<string, string>> {
+  const bodies = new Map<string, string>();
+  if (ids.length === 0) return bodies;
+  const { data, error } = await admin().from("chapters").select("id, body").in("id", ids);
+  if (error) throw new Error(error.message);
+  for (const row of (data ?? []) as Pick<ChapterRow, "id" | "body">[]) {
+    bodies.set(row.id, typeof row.body === "string" ? row.body : "");
+  }
+  return bodies;
+}
+
 export async function updateBook(
   bookId: string,
   patch: Partial<{
@@ -285,13 +314,127 @@ async function withRunId<T extends { error: { message: string } | null }>(
 
 /* What a Stop leaves on a book nobody is writing yet: the request it gave
    up on, which must not start writing when it arrives a moment later. */
-function cancelMark(attempt: string): string {
+export function cancelMark(attempt: string): string {
   return `cancel:${attempt}`;
 }
 
-/** True when the reader already pressed Stop on this request (see stopBookRun). */
+/** True when the reader already pressed Stop on this request (see stopBookByAuthor). */
 export function runCancelled(book: Pick<BookRow, "run_id">, attempt: string): boolean {
   return book.run_id === cancelMark(attempt);
+}
+
+/* What a slice leaves on the book when it ends with progress and the rest
+   is still to write: status draft, run_id "next:<uuid>". The next slice
+   (the page that watches, or the server's own continuation) claims the book
+   by that exact value, so only one of them takes it. A run id never holds a
+   ":", so a mark can never be mistaken for a run. */
+const HANDOFF_PREFIX = "next:";
+
+/* A hand-over nobody picked up within this long: the continuation request
+   was lost (a deploy, the platform, a missing secret). The page waits 15 s
+   before the server continues, so this leaves both of them their turn. */
+const HANDOFF_STALLED_MS = 45_000;
+
+/* Older than this, a stalled book is left alone until the author opens it:
+   nobody is waiting for it, and it must never start spending on its own. */
+const STALLED_KICK_MAX_AGE_MS = 24 * 3600_000;
+
+/* A book paid for and never started (the tab closed while it was being
+   created) starts by itself when it is opened, but only within this window. */
+const NEVER_STARTED_WINDOW_MS = 24 * 3600_000;
+
+/* A run that died (the platform cut it off) goes on by itself when the book
+   is opened, but only within this window of its last beat. A book left
+   "writing" for weeks has an author who moved on: it waits for Resume
+   rather than start spending the moment it is looked at. */
+const DEAD_RUN_WINDOW_MS = 24 * 3600_000;
+
+/** A fresh hand-over mark for the slice that ends now. */
+export function handoffMark(): string {
+  return `${HANDOFF_PREFIX}${randomUUID()}`;
+}
+
+/** True when the book is between two slices, waiting for the next one. */
+export function isHandoffMark(runId?: string | null): boolean {
+  return typeof runId === "string" && runId.startsWith(HANDOFF_PREFIX);
+}
+
+/** True when the author's Stop is the last thing that happened to the book. */
+export function isStopMark(runId?: string | null): boolean {
+  return typeof runId === "string" && runId.startsWith("cancel:");
+}
+
+/**
+ * Still being written right now (by any tab, by the server's continuation,
+ * or by a run finishing the chapter it holds), by the same definition the
+ * generate route uses to refuse a second run.
+ */
+export function runIsLive(
+  book: Pick<BookRow, "status" | "updated_at">,
+  chapters: Pick<ChapterRow, "status" | "updated_at">[],
+): boolean {
+  return (
+    ((book.status === "outlining" || book.status === "writing") && !isRunStale(book.updated_at)) ||
+    chapters.some((chapter) => chapter.status === "writing" && !isRunStale(chapter.updated_at))
+  );
+}
+
+/**
+ * True when nobody is writing the book and it should go on without a click:
+ * a slice handed it over, a run died mid-slice in the last day, or it was
+ * paid for in the last day and never started. Never after the author's
+ * Stop, never for a coloring book, and never for a regeneration that was
+ * armed but not started (it stays refundable until the author starts it).
+ * The generate route asks the same question before any automatic claim.
+ */
+export function writingWanted(
+  book: Pick<BookRow, "format_slug" | "status" | "run_id" | "updated_at" | "created_at" | "regen_op">,
+  chapters: Pick<ChapterRow, "status" | "updated_at">[],
+): boolean {
+  if (book.format_slug === "coloring-book") return false;
+  if (chapters.some((chapter) => chapter.status === "writing" && !isRunStale(chapter.updated_at))) {
+    return false;
+  }
+  if (book.status === "outlining" || book.status === "writing") {
+    return (
+      isRunStale(book.updated_at) &&
+      !isStopMark(book.run_id) &&
+      Date.now() - Date.parse(book.updated_at) < DEAD_RUN_WINDOW_MS
+    );
+  }
+  if (book.status !== "draft") return false;
+  if (isHandoffMark(book.run_id)) return true;
+  return (
+    book.run_id == null &&
+    chapters.length === 0 &&
+    !book.regen_op &&
+    Date.now() - Date.parse(book.created_at) < NEVER_STARTED_WINDOW_MS
+  );
+}
+
+/**
+ * For the book lists, which read no chapters: true when the writing should
+ * be going on and visibly is not (a hand-over nobody picked up, or a run
+ * that stopped beating). Opening the list then nudges it on. Only books
+ * touched in the last day: an old one waits for its author.
+ */
+export function writingStalled(
+  book: Pick<BookRow, "format_slug" | "status" | "run_id" | "updated_at">,
+  now = Date.now(),
+): boolean {
+  if (book.format_slug === "coloring-book") return false;
+  const age = now - Date.parse(book.updated_at);
+  if (!Number.isFinite(age) || age > STALLED_KICK_MAX_AGE_MS) return false;
+  if (book.status === "draft") return isHandoffMark(book.run_id) && age > HANDOFF_STALLED_MS;
+  if (book.status === "outlining" || book.status === "writing") {
+    return age > RUN_STALE_AFTER_MS && !isStopMark(book.run_id);
+  }
+  return false;
+}
+
+/** The status a list shows: a book between two slices is still "writing". */
+export function listedStatus(book: Pick<BookRow, "status" | "run_id">): BookRow["status"] {
+  return book.status === "draft" && isHandoffMark(book.run_id) ? "writing" : book.status;
 }
 
 /**
@@ -393,20 +536,23 @@ export async function saveOutlineIfMissing(
  * book that is already finished, failed or stopped keeps its status. True
  * when it was running.
  *
- * - `runId`: a run handing back its own book (a pause between two calls,
- *   a reader who left, a failure). Only that run's book is touched.
- * - Without `runId`: the reader's Stop. `cancel` names the request the page
- *   is giving up on. If that request has not taken the book yet, the book
- *   is marked so it never will (it may still be on its way: auth and two
- *   reads stand between a request and its claim). If it has, only that run
- *   is stopped, never one another tab started. Without `cancel` (Continue
- *   here), whatever run has the book is stopped.
+ * - `runId`: a run handing back its own book (a pause between two slices,
+ *   a deadline, a failure). Only that run's book is touched. With `next`
+ *   (a hand-over mark, see handoffMark) the book is left waiting for its
+ *   next slice instead of idle; `next` is refused without `runId`.
+ * - Without `runId`: whatever run has the book is stopped. The author's
+ *   Stop no longer comes through here but through stopBookByAuthor, which
+ *   also leaves a lasting mark; the `cancel` branch below is kept for a
+ *   caller that only wants this one request blocked: if that request has
+ *   not taken the book yet, the book is marked so it never will, and if it
+ *   has, only that run is stopped.
  */
 export async function stopBookRun(
   bookId: string,
-  options: { runId?: string; failure?: string; cancel?: string } = {},
+  options: { runId?: string; failure?: string; cancel?: string; next?: string } = {},
 ): Promise<boolean> {
-  const { runId, failure, cancel } = options;
+  const { runId, failure, cancel, next } = options;
+  if (next !== undefined && !runId) throw new Error("stopBookRun: a hand-over needs the run that hands over");
 
   // The mark first: a request that claims after it fails, one that claimed before is stopped below.
   if (!runId && cancel && runIdColumn) {
@@ -427,7 +573,7 @@ export async function stopBookRun(
         status: failure ? "failed" : "draft",
         error: failure ?? null,
         updated_at: new Date().toISOString(),
-        ...(useRunId ? { run_id: null } : {}),
+        ...(useRunId ? { run_id: next ?? null } : {}),
       })
       .eq("id", bookId)
       .in("status", [...RUNNING_STATUSES]);
@@ -436,6 +582,66 @@ export async function stopBookRun(
   });
   if (error) throw new Error(error.message);
   return (data?.length ?? 0) > 0;
+}
+
+/**
+ * The author's Stop, for the whole book, whoever is writing it: this page,
+ * another tab, or the server's own continuation. The book is left with a
+ * lasting mark, `cancel:<attempt>`, which:
+ * - makes every claim fail its compare-and-set (each compares the run_id
+ *   it read);
+ * - makes a running slice's hand-over fail (it needs its own run_id and a
+ *   running status), so no continuation is ever requested;
+ * - fails the continuation's own pre-check if one is already on its way;
+ * - makes the running slice's next heartbeat (at most 10 s) or chapter
+ *   save find the book no longer its own: it stops OpenAI and puts the half
+ *   chapter back to pending.
+ * `attempt` is the page's own request: if it is still on its way, it is
+ * refused on arrival ("stopped"). True when anything changed.
+ */
+export async function stopBookByAuthor(bookId: string, attempt?: string): Promise<boolean> {
+  /* Before migration 0017 there is no run_id to mark: stop whatever runs,
+     as before. */
+  if (!runIdColumn) return stopBookRun(bookId);
+  const mark = cancelMark(attempt ?? randomUUID());
+  let changed = false;
+  for (let round = 0; round < 3; round++) {
+    // (a) A run holds the book (any run: this page's, another tab's, the server's continuation).
+    const a = await admin()
+      .from("books")
+      .update({ status: "draft", error: null, run_id: mark, updated_at: new Date().toISOString() })
+      .eq("id", bookId)
+      .in("status", [...RUNNING_STATUSES])
+      .select("id");
+    if (a.error) {
+      if (runIdMissing(a.error)) {
+        console.warn("books.run_id column missing — run supabase/migrations/0017_books_run_id.sql");
+        runIdColumn = false;
+        return stopBookRun(bookId);
+      }
+      throw new Error(a.error.message);
+    }
+    // (b) Nobody holds it (between slices, or not started): the mark replaces a hand-over mark.
+    const b = await admin()
+      .from("books")
+      .update({ run_id: mark })
+      .eq("id", bookId)
+      .in("status", ["draft", "failed"])
+      .select("id");
+    if (b.error) throw new Error(b.error.message);
+    changed = changed || (a.data?.length ?? 0) > 0 || (b.data?.length ?? 0) > 0;
+    // (c) Verify: closes the window where a claim or a hand-over lands between (a) and (b).
+    const { data: row, error } = await admin()
+      .from("books")
+      .select("status, run_id")
+      .eq("id", bookId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    const seen = row as Pick<BookRow, "status" | "run_id"> | null;
+    if (!seen || seen.status === "ready" || seen.run_id === mark) return changed;
+  }
+  console.warn(`stop: book ${bookId} kept changing hands; mark not confirmed`);
+  return changed;
 }
 
 /**

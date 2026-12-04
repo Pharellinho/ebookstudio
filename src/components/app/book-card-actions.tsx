@@ -5,9 +5,15 @@ import { useRouter } from "next/navigation";
 import { Loader2, Trash2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 
-/* Plain words for every way a delete can fail. */
-function friendlyError(status: number | null): string {
-  if (status === 409) return "This book is still being written. Wait a few minutes, then delete it.";
+/* Plain words for every way a delete can fail. A book Scribe writes in the
+   background has a Stop on its writing page; a coloring page being drawn
+   or a chapter being rewritten has none, and ends by itself. */
+function friendlyError(status: number | null, stoppable: boolean): string {
+  if (status === 409) {
+    return stoppable
+      ? "Scribe is writing this book right now. Open it and press Stop, then delete it."
+      : "This book is still being written. Wait a few minutes, then delete it.";
+  }
   if (status === 404) return "This book no longer exists.";
   if (status === null) return "Could not reach the server. Check your connection.";
   return "Could not delete this book. Try again in a moment.";
@@ -40,6 +46,9 @@ type Props = {
   redirectTo?: string;
   /** Said under the question when deleting costs more than the book. */
   note?: DeleteNote;
+  /** The book opens on its writing page, which has a Stop button: a refusal
+   *  because it is being written says to press it. */
+  stoppable?: boolean;
   className?: string;
 };
 
@@ -54,6 +63,7 @@ export function BookCardActions({
   children,
   redirectTo,
   note,
+  stoppable = false,
   className,
 }: Props) {
   const router = useRouter();
@@ -75,7 +85,7 @@ export function BookCardActions({
     setBusy(false);
 
     if (status !== 200) {
-      setError(friendlyError(status));
+      setError(friendlyError(status, stoppable));
       return;
     }
     setConfirming(false);

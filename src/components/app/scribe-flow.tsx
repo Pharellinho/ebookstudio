@@ -25,9 +25,16 @@ type Step = "idea" | "format" | "titles" | "outline" | "writing" | "done";
 export type ResumeBook = {
   id: string;
   status: string;
-  /** Still being written somewhere else (another tab, or a run that has not
-   *  yet noticed it was left): not "paused". */
+  /** Still being written right now: in another tab, or by the server on its
+   *  own after the page that started it was left. Not "paused". */
   running: boolean;
+  /** Nobody is writing it, but it should go on by itself: a slice ended and
+   *  its hand-over was not picked up, a run the platform cut off, or a paid
+   *  book whose tab closed before the first chapter. The page picks it up
+   *  as soon as it opens. */
+  continuing?: boolean;
+  /** Why the last run failed (a server code), when the book is "failed". */
+  failure?: string | null;
   /** The book already has a cover: it is shown, and no welcome cover is asked for. */
   hasCover: boolean;
   coverUrl: string | null;
@@ -73,15 +80,24 @@ const COVER_GRACE_MS = 90_000;
 const RESTART_WAIT_MS = 80_000;
 const RESTART_POLL_MS = 4_000;
 
-/* While a run this page is not reading is going on (another tab, the page
-   before a reload, or this page's own run after its connection dropped),
-   the book is looked at this often: its saved chapters show up here, and
-   the page knows when the run has let go of it. */
+/* While a run this page is not reading is going on (another tab, the server
+   writing on its own after the page was left, or this page's own run after
+   its connection dropped), the book is looked at this often: its saved
+   chapters show up here, and the page knows when the run has let go of it. */
 const WATCH_POLL_MS = 5_000;
-/* A run whose connection dropped is followed for this long at most: one
-   call can write for up to five minutes, and a dead run frees the book
-   within a minute after that. */
-const RECONNECT_WAIT_MS = 6 * 60_000;
+/* The server sends a "ping" every 10 s while it writes. A stream silent for
+   this long is a dead connection (a locked phone leaves the read hanging
+   for good): the page stops reading it and watches the book instead. The
+   writing itself goes on on the server. */
+const STREAM_SILENCE_MS = 45_000;
+/* Back on the page after this long without a byte (the phone was locked,
+   the tab frozen): the open stream is presumed dead and the page watches
+   the book instead of waiting on it. */
+const RETURN_STALE_MS = 20_000;
+/* How many times one visit picks the book up on its own (a hand-over nobody
+   claimed, a run the platform cut off). Each one is a slice the server
+   would write anyway; the ceiling only stops a loop that never progresses. */
+const AUTO_CLAIMS_MAX = 20;
 
 /* Where a book the reader is not writing here went: still being written
    somewhere else, or stopped from somewhere else. */
@@ -91,11 +107,16 @@ type Elsewhere = "running" | "stopped";
    the request, which is how the server knows which run Stop is about. */
 type LiveRun = { id: string; attempt: string };
 
-/* What the server has saved of a book, read while another run writes it. */
+/* What the server has saved of a book, read while another run writes it.
+   A ready chapter's body is left out when the page already shows it ready. */
 type SavedBook = {
   status: string;
   running: boolean;
-  chapters: { position: number; title: string; body: string; status: string }[];
+  /** Nobody writes it, but it should go on: this page picks it up. */
+  continuing: boolean;
+  /** Why the last run failed, when the book is "failed". */
+  error: string | null;
+  chapters: { position: number; title: string; body?: string; status: string }[];
 };
 
 const EXAMPLES = [
@@ -110,7 +131,7 @@ const ERROR_TEXT: Record<string, string> = {
     "Scribe's writing model isn't connected on this server yet. This is a setup issue on our side, not something you did.",
   rate_limited: "You've hit the hourly limit. Give it an hour and try again.",
   already_generating:
-    "Scribe is still writing this book. Its chapters show up here as they are saved, or press Continue here to take it over.",
+    "Scribe is already writing this book. Its chapters show up here as they are saved.",
   call_too_short:
     "Scribe's server isn't giving a chapter enough time to be written. This is a setup issue on our side, not something you did.",
   already_written: "This book is already finished. Opening the studio…",
@@ -141,7 +162,7 @@ const ERROR_TEXT: Record<string, string> = {
   server_unavailable: "Scribe couldn't be reached just now. Try again in a moment.",
   network: "Your connection seems to be down. Check it, then try again.",
   connection_lost:
-    "The connection to Scribe dropped and didn't come back. Every finished chapter is saved: press Resume writing to pick up where it stopped.",
+    "The connection to Scribe dropped, but Scribe keeps writing. Reopen the book from your dashboard to follow it.",
   generating: "Scribe is busy with this book right now. Try again when it's done.",
   regenerating: "Scribe is busy with this book right now. Try again when it's done.",
   outline_mismatch:
@@ -206,38 +227,82 @@ function newRequestId(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-/* Tells the server to stop writing a book. The page's closed connection
-   alone does not reliably reach a running function on the platform.
-   keepalive lets the request leave even while the page is going away.
-   With `attempt`, only the run this page started is stopped (and if it
-   has not started yet, it never will); without it, whatever run has the
-   book is stopped (Continue here). */
-function requestServerStop(id: string, attempt?: string): Promise<void> {
-  return fetch(`/api/books/${id}/generate`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(attempt ? { attempt } : {}),
-    keepalive: true,
-  }).then(
-    () => undefined,
-    () => undefined,
-  );
+/* Tells the server to stop writing a book: Stop. Always the whole book,
+   whoever writes it (this page, another tab, or the server going on by
+   itself), and it leaves a mark that keeps the book from going on by
+   itself later. Closing the page never calls this: the writing goes on.
+   `attempt` only adds one thing: this page's own request, if it is still
+   on its way, never starts. keepalive lets the request leave even while
+   the page is going away. True when the server heard it: closing the page
+   no longer stops anything, so a Stop that was refused (an expired
+   session, no network yet after unlocking a phone) must never be shown as
+   done. 404: the book is gone, there is nothing left to stop. Each try is
+   bounded: a request left hanging (a half-open connection, a captive
+   network right after unlocking a phone) would otherwise hold "Stopping…"
+   for as long as the browser cares to wait, often a minute or more. */
+const STOP_REQUEST_TIMEOUT_MS = 8_000;
+
+async function requestServerStop(id: string, attempt?: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/books/${id}/generate`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(attempt ? { attempt } : {}),
+      keepalive: true,
+      signal: AbortSignal.timeout(STOP_REQUEST_TIMEOUT_MS),
+    });
+    return res.ok || res.status === 404;
+  } catch {
+    return false;
+  }
 }
 
+/* Stop, asked again a couple of times before giving up: an expired
+   session is refreshed within seconds, and a phone's network comes back.
+   Bounded, so the author hears within a few seconds that it did not work.
+   `stillWanted` is asked before every retry: once the page has moved on (a
+   Resume, a newer Stop), a late retry would stop the run the author has
+   just resumed, so it is never sent. */
+const STOP_RETRY_DELAYS_MS = [0, 1_500, 4_000];
+
+async function stopOnServer(id: string, attempt?: string, stillWanted?: () => boolean): Promise<boolean> {
+  for (const wait of STOP_RETRY_DELAYS_MS) {
+    if (wait) {
+      await new Promise((resolve) => window.setTimeout(resolve, wait));
+      if (stillWanted && !stillWanted()) return false;
+    }
+    if (await requestServerStop(id, attempt)) return true;
+  }
+  return false;
+}
+
+const STOP_FAILED = "Scribe couldn't be stopped. Check your connection, then press Stop again.";
+/* How long an unheard Stop is sent again on its own (see the watch). */
+const STOP_RESEND_WINDOW_MS = 2 * 60_000;
+
+/* Refusals of a writing request that say "not now" rather than "no": the
+   server failed before it could answer properly, or the session cookie
+   expired. Neither says anything about whether the book should go on. */
+const TRANSIENT_REFUSALS = new Set(["server_unavailable", "unauthorized"]);
+
 /* What the server has saved of the book, or null when it could not be read
-   (offline, signed out): the caller simply looks again later. */
-async function readSavedBook(id: string, signal: AbortSignal): Promise<SavedBook | null> {
+   (offline, signed out): the caller simply looks again later. The slim
+   "watch" reply: `have` lists the chapters already ready on screen, whose
+   text is not sent again (a novel's chapters every 5 s add up). */
+async function readSavedBook(id: string, signal: AbortSignal, have: number[]): Promise<SavedBook | null> {
   try {
-    const res = await fetch(`/api/books/${id}`, { signal, cache: "no-store" });
+    const res = await fetch(`/api/books/${id}?watch=1&have=${have.join(",")}`, { signal, cache: "no-store" });
     if (!res.ok) return null;
     const json = await readReply<{
-      book: { status?: unknown; running?: unknown };
+      book: { status?: unknown; running?: unknown; continuing?: unknown; error?: unknown };
       chapters: SavedBook["chapters"];
     }>(res);
     if (!json.book) return null;
     return {
       status: String(json.book.status ?? ""),
       running: json.book.running === true,
+      continuing: json.book.continuing === true,
+      error: typeof json.book.error === "string" && json.book.error ? json.book.error : null,
       chapters: Array.isArray(json.chapters) ? json.chapters : [],
     };
   } catch (err) {
@@ -247,13 +312,15 @@ async function readSavedBook(id: string, signal: AbortSignal): Promise<SavedBook
 }
 
 /* The chapters on screen, brought up to what the server has saved. A
-   chapter streamed here keeps its text until the saved one replaces it. */
+   chapter streamed here keeps its text until the saved one replaces it.
+   The server leaves out only the text of chapters already ready here, and
+   those return early, so a ready row carries its text. */
 function withSaved(prev: LiveChapter[], saved: SavedBook): LiveChapter[] {
   return prev.map((chapter): LiveChapter => {
     const row = saved.chapters.find((item) => item.position === chapter.position);
     if (!row || chapter.status === "ready") return chapter;
     if (row.status === "ready") {
-      return { ...chapter, title: row.title || chapter.title, body: row.body ?? "", status: "ready" };
+      return { ...chapter, title: row.title || chapter.title, body: row.body ?? chapter.body, status: "ready" };
     }
     if (row.status === "writing") {
       return chapter.status === "writing" ? chapter : { ...chapter, body: "", status: "writing" };
@@ -338,7 +405,7 @@ export function ScribeFlow({
   const [idea, setIdea] = useState(resume?.idea ?? "");
   const [statusLine, setStatusLine] = useState(
     resume
-      ? resume.running
+      ? resume.running || resume.continuing
         ? "Scribe is still writing."
         : resume.regenerating
           ? resume.status === "failed"
@@ -357,7 +424,11 @@ export function ScribeFlow({
   const autoStarted = useRef(false);
   const writingLine = regenerating ? "Scribe is rewriting your book…" : "Scribe is writing your book…";
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /* A book that failed while nobody was watching (the server writing on
+     its own) says why when it is opened. A regeneration has its own panel. */
+  const [error, setError] = useState<string | null>(
+    resume?.failure && !resume.regenerating ? friendlyError(resume.failure) : null,
+  );
 
   const [formatSlug, setFormatSlug] = useState(resume?.formatSlug ?? "lead-magnet");
   const [formatName, setFormatName] = useState(resume?.formatName ?? "Lead Magnet");
@@ -390,19 +461,54 @@ export function ScribeFlow({
   const stopRequested = useRef(false);
   const [stopped, setStopped] = useState(Boolean(resume));
   /* Set when the book is not paused but being written (or was stopped)
-     somewhere else: the banner says so and offers to take it over. */
+     somewhere else: the banner says so, and offers Stop while it runs. */
   const [elsewhere, setElsewhere] = useState<Elsewhere | null>(
-    resume?.running ? "running" : null,
+    resume?.running || resume?.continuing ? "running" : null,
   );
   /* The writing request this page has going, from the moment it is sent
-     (the server may take a second to start it): Stop, or leaving the page,
-     stops that run on the server too, and never another tab's. */
+     (the server may take a second to start it). Stop names it, so a request
+     still on its way never starts. Leaving the page does not stop it: the
+     server writes on, and the book waits on the dashboard. */
   const liveRun = useRef<LiveRun | null>(null);
-  /* Set when the page was left (or put in the browser's page cache) while
-     writing: the run was stopped then, so a page brought back from the
-     cache must say so instead of waiting on it. */
-  const leftWhileWriting = useRef(false);
+  /* Set when the page stops reading its own stream on purpose (back from
+     the page cache, a phone unlocked, a silent stream): the abort that
+     follows means "watch the book now", not "stopped". */
+  const reattach = useRef(false);
+  /* When this page last received anything from the writing stream. */
+  const lastByteAt = useRef(0);
+  /* How many times this visit picked the book up on its own. */
+  const autoClaims = useRef(0);
+  /* The author pressed Stop and the server never heard it. The page goes
+     back to watching, but it must not pick the book up on its own: only a
+     new click (Stop again, Resume) moves it on. */
+  const stopUnconfirmed = useRef(false);
+  /* When that Stop last failed: it is sent again automatically only for a
+     short while (a session refreshed, a network back), never hours later,
+     when the author may have resumed the book somewhere else. */
+  const stopFailedAt = useRef(0);
+  /* The same, for the banner: the last look found nobody writing the book
+     (it waits for someone to take it) while the Stop is still unheard.
+     "Scribe is writing in the background" would be false then. */
+  const [stopPending, setStopPending] = useState(false);
+  /* A Stop on its way to the server: the page says "Stopping…", with no
+     Resume, until it is heard. Closing the page no longer stops anything,
+     so "Writing stopped" before the server has heard it could send the
+     author away from a book that is still being written. The ref is for
+     code that runs before the next render; the state is for the banner.
+     Numbered, so only the latest press reports back. */
+  const stopInFlight = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  const stopSeq = useRef(0);
+  function setStopInFlight(on: boolean) {
+    stopInFlight.current = on;
+    setStopping(on);
+  }
   const [liveChapters, setLiveChapters] = useState<LiveChapter[]>(() => resumeChapters(resume));
+  /* The chapters on screen, for the watch loop, which outlives renders. */
+  const liveRef = useRef(liveChapters);
+  useEffect(() => {
+    liveRef.current = liveChapters;
+  }, [liveChapters]);
   const [activePosition, setActivePosition] = useState(
     () => resumeChapters(resume).find((chapter) => chapter.status !== "ready")?.position ?? 0,
   );
@@ -419,58 +525,84 @@ export function ScribeFlow({
     [],
   );
 
-  /* Closing the tab or navigating away used to leave the server writing into a
-     connection nobody was reading, and the book sat in "writing" for good.
-     Aborting ends the request, and the server is told to stop as well, so
-     the book is paused at once and can be picked up again. Navigating
-     inside the app unmounts this component; closing or reloading the tab
-     does not, and only "pagehide" is sure to fire then. */
+  /* Leaving the page (closing the tab, navigating away, locking the phone)
+     never stops the writing: the server writes on by itself and the book
+     waits on the dashboard. This page only lets go of its own requests.
+     What it must notice is coming back to a stream that died meanwhile: a
+     page restored from the browser's cache, or a phone unlocked after the
+     read was left hanging. It then stops waiting on that stream and
+     watches the book, whose saved chapters show up as they come. */
   useEffect(() => {
-    const onPageHide = () => {
-      const run = liveRun.current;
-      if (!run) return;
-      leftWhileWriting.current = true;
-      void requestServerStop(run.id, run.attempt);
-    };
-    const onPageShow = (event: PageTransitionEvent) => {
-      if (!event.persisted || !leftWhileWriting.current) return;
-      // Back from the browser's page cache: the run was stopped on the way out.
-      leftWhileWriting.current = false;
-      stopRequested.current = true;
+    const watchInstead = () => {
+      reattach.current = true;
       liveRun.current = null;
       generation.current?.abort();
     };
-    window.addEventListener("pagehide", onPageHide);
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && liveRun.current) watchInstead();
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (liveRun.current && Date.now() - lastByteAt.current > RETURN_STALE_MS) watchInstead();
+    };
     window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
-      window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
-      const run = liveRun.current;
-      if (run) void requestServerStop(run.id, run.attempt);
+      document.removeEventListener("visibilitychange", onVisible);
+      // Only this page's own fetches: the run on the server goes on.
       liveRun.current = null;
       generation.current?.abort();
       coverRequest.current?.abort();
     };
   }, []);
 
-  /* The book is being written by a run this page does not hold: another
-     tab, or the page as it was before a reload (that run was told to stop
-     and lets go within seconds). Its saved chapters show up here, and once
-     it has let go the banner offers Resume instead of Continue here. Twice
-     in a row, so the blink between two calls of another tab's run is not
-     taken for an ending. */
+  /* The book is being written by a run this page does not read: another
+     tab, or the server going on by itself after the page that started it
+     was left. Its saved chapters show up here. When the book should go on
+     but nobody holds it (a hand-over nobody picked up, a run the platform
+     cut off), this page picks it up, live, once it is sure nobody else
+     will; a refusal (someone else was quicker, or the author stopped it)
+     just comes back here or stops. Not running twice in a row, so the
+     blink between two slices is not taken for an ending, ends the watch. */
   useEffect(() => {
     if (elsewhere !== "running" || !bookId || busy) return;
     const watch = new AbortController();
     void (async () => {
       let idle = 0;
+      /* Polls in a row that found the book waiting for someone to take it. */
+      let wanted = 0;
+      /* Polls in a row that could not read the book (offline, signed out). */
+      let unread = 0;
+      /* A Stop sent again from here is on its way: one at a time. */
+      let resending = false;
       try {
         while (true) {
           await pause(WATCH_POLL_MS, watch.signal);
-          const saved = await readSavedBook(bookId, watch.signal);
-          if (!saved) continue;
+          const have = liveRef.current
+            .filter((chapter) => chapter.status === "ready")
+            .map((chapter) => chapter.position);
+          const saved = await readSavedBook(bookId, watch.signal, have);
+          /* The banner says the writing goes on in the background, which
+             this page cannot see while it reads nothing: the status line
+             says so rather than stay silent for as long as the phone is
+             offline. */
+          if (!saved) {
+            unread++;
+            if (unread === 3) setStatusLine("Scribe can't be reached right now. Check your connection.");
+            continue;
+          }
+          if (unread >= 3) setStatusLine("Scribe is still writing.");
+          unread = 0;
           /* Ready again during a regeneration may mean finished, rolled back
              or cancelled: never claim the new version is done. */
+          if (saved.status === "ready" && stopUnconfirmed.current) {
+            /* Finished (or rolled back) anyway: there is nothing left to
+               stop, and no Stop button to press again. */
+            stopUnconfirmed.current = false;
+            setStopPending(false);
+            setError((shown) => (shown === STOP_FAILED ? null : shown));
+          }
           if (regenerating && saved.status === "ready") {
             setStopped(true);
             setElsewhere(null);
@@ -486,18 +618,95 @@ export function ScribeFlow({
             setStep("done");
             return;
           }
-          idle = saved.running ? 0 : idle + 1;
+          /* The author's Stop never reached the server, and the book could
+             just be read: the network and the session work again, so the
+             Stop is sent again, without waiting for a new press. Left
+             unsent, a book nobody holds would be taken again by the
+             server's continuation, or start by itself the next time it is
+             opened, which is the reverse of what the author asked. Once it
+             is heard, the book is shown stopped, as after any Stop. */
+          if (
+            stopUnconfirmed.current &&
+            !resending &&
+            Date.now() - stopFailedAt.current < STOP_RESEND_WINDOW_MS
+          ) {
+            resending = true;
+            const seq = stopSeq.current;
+            const current = () => !watch.signal.aborted && seq === stopSeq.current && stopUnconfirmed.current;
+            void stopOnServer(bookId, undefined, current).then((heard) => {
+              resending = false;
+              if (!heard || !current()) return;
+              // Before anything else: a look already on its way must not take the book.
+              watch.abort();
+              stopUnconfirmed.current = false;
+              setError((shown) => (shown === STOP_FAILED ? null : shown));
+              showStopped(null);
+            });
+          }
+          if (saved.running) {
+            idle = 0;
+            wanted = 0;
+            setStopPending(false);
+            /* A refusal that only meant "not now" (see streamGeneration) no
+               longer applies: the book is moving. An unheard Stop still is. */
+            setError((shown) => (shown === STOP_FAILED ? shown : null));
+            const done = saved.chapters.filter((chapter) => chapter.status === "ready").length;
+            const total = saved.chapters.length || outlineChapters.length;
+            setStatusLine(`Scribe is writing in the background: ${done} of ${total} chapters done.`);
+            continue;
+          }
+          /* The author's Stop never reached the server: the book is left
+             alone until it does (sent again above), or until the author
+             presses Stop again or Resume. Waiting to be taken is not
+             "stopped", so it does not count as idle. */
+          if (saved.continuing && stopUnconfirmed.current) {
+            idle = 0;
+            wanted = 0;
+            setStopPending(true);
+            setStatusLine("Your Stop hasn't reached Scribe yet.");
+            continue;
+          }
+          setStopPending(false);
+          /* Nobody holds it and it should go on: take it, live, from here.
+             Not on the first sighting: at a slice boundary the tab that is
+             streaming takes the book within a second or two, so a book still
+             waiting on the next look belongs to nobody. A hidden tab waits
+             one look longer, so the tab the author is reading goes first.
+             Both normally still come before the server's own continuation
+             (15 s), and a run the platform cut off (no continuation) is
+             still picked up. A refusal comes back to watching, or shows the
+             book stopped when the author stopped it meanwhile. */
+          if (saved.continuing && autoClaims.current < AUTO_CLAIMS_MAX) {
+            idle = 0;
+            wanted++;
+            if (wanted < (document.visibilityState === "visible" ? 2 : 3)) continue;
+            autoClaims.current++;
+            void streamGeneration(bookId, freshController(), 0, true, true);
+            return;
+          }
+          wanted = 0;
+          idle++;
           if (idle >= 2) {
             setElsewhere(null);
-            setStatusLine("Generation stopped.");
+            setStatusLine(regenerating ? "Regeneration paused." : "Generation stopped.");
+            /* A Stop that was never heard no longer matters: the book has
+               stopped moving anyway, so its warning goes. */
+            if (stopUnconfirmed.current) {
+              stopUnconfirmed.current = false;
+              setError(null);
+            }
+            if (saved.status === "failed" && saved.error) setError(friendlyError(saved.error));
             return;
           }
         }
       } catch {
-        // Left the page, or took the book over: nothing to watch any more.
+        // Left the page, or picked the book up here: nothing to watch any more.
       }
     })();
     return () => watch.abort();
+    // streamGeneration and freshController read the latest state through refs;
+    // the outline only fills in a total when the server has no chapter rows yet.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [elsewhere, bookId, busy, regenerating]);
 
   /* The book is written. Open the studio as soon as the cover is settled —
@@ -660,11 +869,18 @@ export function ScribeFlow({
     }
   }
 
+  /* Every new writing request starts here. It is also the author acting
+     again after a Stop: an earlier Stop still on its way no longer speaks
+     for the page, and one that failed no longer holds the page back. */
   function freshController() {
     generation.current?.abort();
     const controller = new AbortController();
     generation.current = controller;
     stopRequested.current = false;
+    stopUnconfirmed.current = false;
+    setStopPending(false);
+    setStopInFlight(false);
+    stopSeq.current++;
     return controller;
   }
 
@@ -674,6 +890,8 @@ export function ScribeFlow({
     setBusy(false);
     setStopped(true);
     setElsewhere(where);
+    // Until the next look at the book says otherwise.
+    setStopPending(false);
     setWritingLabel("");
     setLiveChapters((prev) =>
       prev.map((chapter) =>
@@ -681,20 +899,54 @@ export function ScribeFlow({
       ),
     );
     setStatusLine(
-      where === "running" ? "Scribe is still writing." : regenerating ? "Regeneration paused." : "Generation stopped.",
+      where === "running"
+        ? "Scribe is still writing."
+        : stopInFlight.current
+          ? "Stopping…"
+          : regenerating
+            ? "Regeneration paused."
+            : "Generation stopped.",
     );
+  }
+
+  /* Tells the server to stop the book, and only calls it stopped once the
+     server has heard it. If it never does, the page goes back to watching
+     the book (which may well go on), says so, and keeps the Stop button;
+     it does not pick the book up on its own until the author acts again. */
+  async function confirmStop(id: string, attempt?: string) {
+    const seq = ++stopSeq.current;
+    setStopInFlight(true);
+    // Retries end as soon as a later Stop, or a Resume, speaks for the page.
+    const heard = await stopOnServer(id, attempt, () => seq === stopSeq.current);
+    if (seq !== stopSeq.current) return;
+    setStopInFlight(false);
+    if (heard) {
+      stopUnconfirmed.current = false;
+      setStatusLine(regenerating ? "Regeneration paused." : "Generation stopped.");
+      return;
+    }
+    stopUnconfirmed.current = true;
+    stopFailedAt.current = Date.now();
+    showStopped("running");
+    setError(STOP_FAILED);
   }
 
   /* Streams one generation run for an existing book. A resume calls this
      again on the same id: the server replays the chapters already written
      and only pays for the rest. Until `retryUntil`, "still being written"
      is answered by asking again (a run that was just stopped or cut off is
-     letting go of the book); `waiting` keeps that status line in place. */
+     letting go of the book); `waiting` keeps that status line in place.
+     `auto`: nobody clicked. The page is carrying on a book that goes on
+     anyway (the next slice at a boundary, a book picked up on opening or
+     while watching). The server then takes the book only if it should
+     still go on, never over the author's Stop; and if the request is lost
+     on the way, the page watches the book rather than report an error. */
   async function streamGeneration(
     id: string,
     controller: AbortController,
     retryUntil = 0,
     waiting = false,
+    auto = false,
   ) {
     setBusy(true);
     setError(null);
@@ -707,14 +959,20 @@ export function ScribeFlow({
        start this run must still reach it. */
     const attempt = newRequestId();
     liveRun.current = { id, attempt };
-    // Set once the server has taken the book for this request.
+    /* The stream's watchdog, once the server has taken the book: a stream
+       silent past STREAM_SILENCE_MS (no chapter text, not even the server's
+       ping) is dead, and the page watches the book instead. */
+    let silenceCheck: number | undefined;
+    lastByteAt.current = Date.now();
+    /* Set once the server has taken the book for this request. Before
+       that, a lost request means nothing is being written for it. */
     let accepted = false;
 
     try {
       const generateRes = await fetch(`/api/books/${id}/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ attempt }),
+        body: JSON.stringify(auto ? { attempt, auto: true } : { attempt }),
         signal: controller.signal,
       });
       if (!generateRes.ok || !generateRes.body) {
@@ -724,7 +982,15 @@ export function ScribeFlow({
         if (code === "already_generating" && Date.now() < retryUntil) {
           setStatusLine("Picking up where Scribe stopped…");
           await pause(RESTART_POLL_MS, controller.signal);
-          await streamGeneration(id, controller, retryUntil, true);
+          await streamGeneration(id, controller, retryUntil, true, auto);
+          return;
+        }
+        /* The author stopped this book (here, in another tab, or before
+           this page's view of it was restored by the Back button), or it
+           should not go on by itself any more. That is not an error: the
+           page shows the book stopped, with Resume. */
+        if (code === "stopped") {
+          showStopped(null);
           return;
         }
         // Finished meanwhile (another tab, or the last slice): the studio has it.
@@ -738,9 +1004,17 @@ export function ScribeFlow({
         }
         throw new Error(code);
       }
+      // The server has taken the book for this request.
       accepted = true;
       setStatusLine(writingLine);
       setWritingLabel("");
+      silenceCheck = window.setInterval(() => {
+        if (Date.now() - lastByteAt.current > STREAM_SILENCE_MS && liveRun.current?.attempt === attempt) {
+          reattach.current = true;
+          liveRun.current = null;
+          controller.abort();
+        }
+      }, WATCH_POLL_MS);
 
       const reader = generateRes.body.getReader();
       const decoder = new TextDecoder();
@@ -752,6 +1026,7 @@ export function ScribeFlow({
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        lastByteAt.current = Date.now();
         buffer += decoder.decode(value, { stream: true });
         const parts = buffer.split("\n\n");
         buffer = parts.pop() ?? "";
@@ -854,18 +1129,20 @@ export function ScribeFlow({
 
           /* The server writes a few chapters per call; it asks us to call
              again for the next slice. Same book, same controller, no pause
-             visible to the reader. */
+             visible to the reader. The server would also go on by itself a
+             few seconds later; calling at once keeps the text live here.
+             Automatic: a Stop that lands at the boundary (from another tab)
+             wins over this call. */
           if (event === "paused") {
             setStatusLine(
               `${writingLine} (${Number(data.nextPosition) + 1} of ${Number(data.total)})`,
             );
-            void streamGeneration(id, controller);
+            void streamGeneration(id, controller, 0, false, true);
             return;
           }
 
-          /* The run was stopped from somewhere else: Stop in another tab, or
-             another tab taking the book over. This page is not writing it
-             any more. */
+          /* The run was stopped from somewhere else: Stop pressed in another
+             tab or window. This page is not writing it any more. */
           if (event === "stopped") {
             settled = true;
             showStopped("stopped");
@@ -881,26 +1158,52 @@ export function ScribeFlow({
       if (!settled) throw new Error("connection_lost");
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
+        /* This page stopped reading a stream that went quiet (or one it
+           came back to): the server writes on, so watch the book. */
+        if (reattach.current) {
+          reattach.current = false;
+          showStopped("running");
+          return;
+        }
         // Unmount: the reader has already left, so say nothing.
         if (!stopRequested.current) return;
-        // The Stop button: keep the page, tell the user what is saved.
+        /* The Stop button: keep the page. It says "Stopping…" until the
+           server has heard the Stop (confirmStop), then what is saved. */
         showStopped(null);
         return;
       }
-      /* The connection dropped after the server took the book. The run may
-         well be going on without us: stopping it, or calling again at once,
-         would buy the chapter it is writing a second time. */
+      /* The connection dropped. Once the server has taken the book, or when
+         the book goes on anyway (the next slice, a book picked up on its
+         own: the server's continuation or the watch takes it), the writing
+         goes on whatever the page does: calling again at once would only be
+         refused, so the book is watched, its chapters show up as they are
+         saved, and if it stops moving the watch picks it up. A request the
+         author started that never reached the server (no signal at the
+         click) started nothing: the page must not say Scribe is writing,
+         so it falls through to the error below, with Resume. */
       const dropped =
         err instanceof TypeError || (err instanceof Error && err.message === "connection_lost");
-      if (accepted && dropped) {
-        await reconnect(id, controller);
+      if (dropped && (accepted || auto)) {
+        showStopped("running");
+        return;
+      }
+      /* The same holds for an automatic call refused for a passing reason
+         (the server stumbled, the session expired in a background tab): the
+         book goes on anyway, through the server's continuation or the
+         watch, so the page follows it rather than call it stopped. The
+         reason still shows, until the book is seen moving. "rate_limited"
+         is not one of them: the continuation is refused by the same
+         hourly limit, so nothing will write the book. */
+      if (auto && !accepted && err instanceof Error && TRANSIENT_REFUSALS.has(err.message)) {
+        showStopped("running");
+        setError(friendlyError(err));
         return;
       }
       liveRun.current = null;
       setBusy(false);
       setWritingLabel("");
-      /* Someone else has the book: the banner says so, shows its chapters
-         as they are saved, and offers to take it over. */
+      /* Someone else has the book: the banner says so and shows its
+         chapters as they are saved. */
       if (err instanceof Error && err.message === "already_generating") {
         showStopped("running");
         return;
@@ -922,66 +1225,32 @@ export function ScribeFlow({
         setError(friendlyError(err));
         return;
       }
+      /* The book exists from here on: the page never goes back to the
+         outline step, it stays on the book, paused, with Resume. */
+      showStopped(null);
       setError(friendlyError(err));
-      setStep("outline");
-      setStatusLine("Scribe is ready when you are.");
+    } finally {
+      window.clearInterval(silenceCheck);
     }
   }
 
-  /* This page's run lost its connection. On the platform the run usually
-     goes on regardless: it saves each chapter and hands the book back at
-     the end of its call (a run that died lets go within a minute). So the
-     book is watched, its chapters appear as they are saved, and once the
-     run has let go the writing carries on from there, as after any call.
-     Stop still reaches the run: liveRun keeps its id. */
-  async function reconnect(id: string, controller: AbortController) {
-    setStatusLine("The connection dropped. Reconnecting…");
-    setWritingLabel("Reconnecting to Scribe…");
-    const giveUpAt = Date.now() + RECONNECT_WAIT_MS;
-    try {
-      while (Date.now() < giveUpAt) {
-        await pause(WATCH_POLL_MS, controller.signal);
-        const saved = await readSavedBook(id, controller.signal);
-        if (!saved) continue;
-        if (regenerating && saved.status === "ready") {
-          showStopped(null);
-          setRegenEnd({ kind: "ended" });
-          setStatusLine("Scribe has stopped working on this book.");
-          return;
-        }
-        setLiveChapters((prev) => withSaved(prev, saved));
-        if (saved.status === "ready") {
-          liveRun.current = null;
-          setBusy(false);
-          setWritingLabel("");
-          setStatusLine("Scribe finished your book.");
-          setStep("done");
-          return;
-        }
-        if (saved.running) continue;
-        await streamGeneration(id, controller, Date.now() + RESTART_WAIT_MS, true);
-        return;
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        if (stopRequested.current) showStopped(null);
-        return;
-      }
-    }
-    // Still out of reach after all that time: the reader decides when to go on.
-    showStopped(null);
-    setError(ERROR_TEXT.connection_lost);
-  }
-
+  /* Stop: the whole book, whoever writes it (this page, another tab, or
+     the server going on by itself), also from the watching banner. */
   function stopGeneration() {
     stopRequested.current = true;
+    reattach.current = false;
+    setError(null);
     const run = liveRun.current;
     liveRun.current = null;
-    /* The aborted request alone may never reach the server: tell it which
-       run to stop. Nothing of this page's is running (a wait between two
-       tries): nothing to tell, and another tab's run is left alone. */
-    if (run) void requestServerStop(run.id, run.attempt);
+    /* The aborted request alone never reaches the server: tell it. With
+       this page's request id, a request still on its way never starts.
+       Sent first, so the page says "Stopping…" (with no Resume) until it
+       is heard. */
+    const id = run?.id ?? bookId;
+    if (id) void confirmStop(id, run?.attempt);
     generation.current?.abort();
+    // Watching only (nothing of this page's to abort): say so here.
+    if (!busy) showStopped(null);
   }
 
   /* The welcome cover: one cover drawn from the outline alone, in a request
@@ -1029,20 +1298,46 @@ export function ScribeFlow({
     await streamGeneration(bookId, freshController(), Date.now() + RESTART_WAIT_MS);
   }
 
-  /* The studio has just armed (and charged) a regeneration and sent the
-     author here: start writing at once, exactly once. Deferred, and the
-     timer cleared on cleanup, so a development double mount never starts
-     a run only to abort it. The address then drops start=1, so a reload
-     shows the paused screen instead of starting again. */
+  /* What the page does on its own when it opens, exactly once. Deferred,
+     and the timer cleared on cleanup, so a development double mount never
+     starts a run only to abort it.
+     - The studio has just armed (and charged) a regeneration and sent the
+       author here: start writing at once. The address then drops start=1,
+       so a reload shows the paused screen instead of starting again.
+     - The book should go on by itself and nobody holds it (a hand-over
+       nobody picked up, a run the platform cut off, a paid book whose tab
+       closed before the first chapter): pick it up here, live, as an
+       automatic call, so the server refuses it if the author has stopped
+       the book since this view was made (the Back button restores a page
+       as it was). A refusal (someone else was quicker) just leaves the page
+       watching. A tab opened in the background leaves it to the watch
+       loop, which lets a tab the author is reading go first.
+     - The server is writing it in the background: only the welcome cover,
+       if the book has none yet. */
   useEffect(() => {
-    if (!resume?.autoStart || !resume.regenerating || resume.running || autoStarted.current) return;
+    if (!resume || autoStarted.current) return;
+    const regenStart = Boolean(resume.autoStart && resume.regenerating && !resume.running);
+    const goOn = !resume.running && Boolean(resume.continuing);
+    const coverOnly = resume.running && !resume.regenerating;
+    if (!regenStart && !goOn && !coverOnly) return;
     const timer = window.setTimeout(() => {
       autoStarted.current = true;
-      window.history.replaceState(null, "", `/create?resume=${resume.id}`);
-      void resumeGeneration();
+      if (coverOnly) {
+        welcomeCoverIfMissing(resume.id);
+        return;
+      }
+      if (regenStart) window.history.replaceState(null, "", `/create?resume=${resume.id}`);
+      setRegenEnd(null);
+      welcomeCoverIfMissing(resume.id);
+      if (regenStart) {
+        void streamGeneration(resume.id, freshController(), Date.now() + RESTART_WAIT_MS);
+      } else if (document.visibilityState === "visible") {
+        autoClaims.current++;
+        void streamGeneration(resume.id, freshController(), 0, true, true);
+      }
     }, 0);
     return () => window.clearTimeout(timer);
-    // resumeGeneration reads the latest state through refs; the guard keeps it to one start.
+    // streamGeneration reads the latest state through refs; the guard keeps it to one start.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resume]);
 
@@ -1059,7 +1354,14 @@ export function ScribeFlow({
     const run = liveRun.current;
     liveRun.current = null;
     generation.current?.abort();
-    await requestServerStop(bookId, run?.attempt);
+    /* A Stop the server never heard leaves any run on the book writing:
+       the regeneration is not ended under it. The author is told, and the
+       button works again. */
+    if (!(await stopOnServer(bookId, run?.attempt))) {
+      setError("Scribe couldn't be stopped, so the regeneration wasn't cancelled. Check your connection, then try again.");
+      setCancelling(false);
+      return;
+    }
     const giveUpAt = Date.now() + RESTART_WAIT_MS;
     try {
       while (true) {
@@ -1096,21 +1398,6 @@ export function ScribeFlow({
     } finally {
       setCancelling(false);
     }
-  }
-
-  /* The book is being written somewhere else (another tab, or a run that has
-     not noticed yet that its page is gone): stop that run, then go on here.
-     The finished chapters are kept either way. */
-  async function takeOver() {
-    if (!bookId) return;
-    const controller = freshController();
-    setBusy(true);
-    setError(null);
-    setStatusLine("Picking up where Scribe stopped…");
-    await requestServerStop(bookId);
-    if (controller.signal.aborted) return;
-    welcomeCoverIfMissing(bookId);
-    await streamGeneration(bookId, controller, Date.now() + RESTART_WAIT_MS, true);
   }
 
   async function buildBook() {
@@ -1183,9 +1470,23 @@ export function ScribeFlow({
       return;
     }
 
-    /* Left the page while the book was being created: it is saved, and
-       waits on the dashboard. */
-    if (controller.signal.aborted && !stopRequested.current) return;
+    /* Left the page while the book was being created (inside the app, so
+       this code still runs): the book is saved and paid for, so it is
+       started anyway, its cover too. The server writes it on its own and it
+       waits on the dashboard. The stream is not read: nobody is here.
+       Automatic, like every call nobody clicked: it never starts a book
+       the author has stopped meanwhile. */
+    if (controller.signal.aborted && !stopRequested.current) {
+      void fetch(`/api/books/${id}/cover/welcome`, { method: "POST" }).catch(() => {});
+      void fetch(`/api/books/${id}/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ attempt: newRequestId(), auto: true }),
+      })
+        .then((res) => res.body?.cancel())
+        .catch(() => {});
+      return;
+    }
 
     setBookId(id);
     /* The address now names the book, so a reload, a phone reopening the
@@ -1194,9 +1495,15 @@ export function ScribeFlow({
        writing goes on. */
     window.history.replaceState(null, "", `/create?resume=${id}`);
 
-    // Stop was pressed while the book was being created: it exists, nothing is written yet.
+    /* Stop was pressed while the book was being created: it exists, nothing
+       is written yet. The server is told too, so the book never starts
+       itself later (a paid book nobody started otherwise goes on when it is
+       opened). If the server never hears it, the page says so and keeps
+       the Stop button, exactly as for a Stop during the writing. */
     if (stopRequested.current) {
+      const stop = confirmStop(id);
       showStopped(null);
+      await stop;
       return;
     }
 
@@ -1555,9 +1862,9 @@ export function ScribeFlow({
 
               <p className="text-xs text-muted-foreground">
                 Scribe writes the {outlineChapters.length} chapters one after
-                another, about a minute each. Keep this page open while it
-                writes; if you leave, it pauses, and your dashboard picks the
-                book up where it stopped.
+                another, about a minute each. You can leave this page or lock
+                your phone: Scribe keeps writing in the background, and your
+                book waits on your dashboard.
               </p>
 
               {bookId ? null : wallet.plan === "pro" ? (
@@ -1708,6 +2015,17 @@ export function ScribeFlow({
                   onRetry={() => void resumeGeneration()}
                   onRestore={() => void endRegeneration()}
                 />
+              ) : stopped && stopping ? (
+                /* Not "stopped" yet, and no Resume: the server has not
+                   heard the Stop. It either does (the stopped banner), or
+                   the page says it could not stop the book and keeps Stop. */
+                <div
+                  role="status"
+                  className="flex items-center gap-2 rounded-2xl border border-primary/30 bg-primary-soft px-4 py-3 text-sm font-medium"
+                >
+                  <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                  Stopping Scribe…
+                </div>
               ) : regenerating && stopped && !elsewhere ? (
                 <div
                   role="status"
@@ -1750,26 +2068,43 @@ export function ScribeFlow({
                 >
                   <span className="font-medium">
                     {elsewhere === "running"
-                      ? "Scribe is still writing this book, in another tab or from before you reloaded. Its chapters show up here as they are saved."
+                      ? stopPending
+                        ? "Nobody is writing this book right now, but your Stop hasn't reached Scribe yet. Press Stop again."
+                        : error === STOP_FAILED
+                          ? "Scribe may still be writing this book: your Stop hasn't reached it yet. Press Stop again before you close this page."
+                          : "Scribe is writing this book in the background. Finished chapters appear here as they are saved, and you can close this page at any time."
                       : elsewhere === "stopped"
                         ? "Writing was stopped from another tab or window. Your finished chapters are saved."
-                        : "Writing paused — your finished chapters are saved."}
+                        : "Writing stopped — your finished chapters are saved."}
                   </span>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={elsewhere ? takeOver : resumeGeneration}
-                    className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:opacity-60"
-                  >
-                    {busy ? (
-                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <>
-                        {elsewhere ? "Continue here" : "Resume writing"}
-                        <ArrowRight className="size-3.5" aria-hidden="true" />
-                      </>
-                    )}
-                  </button>
+                  {elsewhere === "running" ? (
+                    /* Stop reaches the run wherever it is (another tab, the
+                       server writing on its own): the whole book stops. */
+                    <button
+                      type="button"
+                      onClick={stopGeneration}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground hover:border-destructive/40 hover:text-destructive"
+                    >
+                      <Square className="size-3 fill-current" aria-hidden="true" />
+                      Stop
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={resumeGeneration}
+                      className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:bg-primary-strong disabled:opacity-60"
+                    >
+                      {busy ? (
+                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <>
+                          Resume writing
+                          <ArrowRight className="size-3.5" aria-hidden="true" />
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
