@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Check,
@@ -135,6 +135,47 @@ export function ColoringPlan({
   const [readerKey, setReaderKey] = useState(0);
   const chosenCoverUrl = cover.candidates.find((item) => item.path === cover.chosen)?.url ?? null;
   const [coverUrl, setCoverUrl] = useState<string | null>(chosenCoverUrl);
+  /* Picture links (cover and pages) are signed for ten minutes: a page left
+     open longer, or a cover picked from links signed at load, shows broken
+     pictures in the reader. When one breaks, ask the server for every
+     picture signed again: the chosen cover, and each drawn page (kept by
+     its file, so a page redrawn since keeps its own new link). One request
+     at a time and at most one every 20 seconds, so a missing file cannot
+     loop, while a tab left open for hours still recovers every time. */
+  const [freshPageUrls, setFreshPageUrls] = useState<Record<string, string>>({});
+  const lastLinkRefresh = useRef(0);
+  const linksInFlight = useRef(false);
+  /* Bumped by each cover pick: a refresh read before the pick must not put
+     the previous cover back in the reader. */
+  const coverPicks = useRef(0);
+  const followChosenCover = useCallback((url: string) => {
+    coverPicks.current += 1;
+    setCoverUrl(url);
+  }, []);
+  const refreshLinks = useCallback(() => {
+    const now = Date.now();
+    if (linksInFlight.current || now - lastLinkRefresh.current < 20_000) return;
+    linksInFlight.current = true;
+    lastLinkRefresh.current = now;
+    const picksBefore = coverPicks.current;
+    const read = (path: string) =>
+      fetch(path, { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null);
+    void Promise.all([read(`/api/books/${bookId}/cover`), read(`/api/books/${bookId}/pages`)])
+      .then(([covers, drawn]) => {
+        const cover = covers as { candidates?: { path: string; url: string | null }[]; chosen?: string | null } | null;
+        const url = cover?.candidates?.find((item) => item.path === cover.chosen)?.url ?? null;
+        if (url && coverPicks.current === picksBefore) setCoverUrl(url);
+        const rows = (drawn as { pages?: { image_path: string | null; url: string | null }[] } | null)?.pages ?? [];
+        const fresh: Record<string, string> = {};
+        for (const row of rows) if (row.image_path && row.url) fresh[row.image_path] = row.url;
+        if (Object.keys(fresh).length > 0) setFreshPageUrls((prev) => ({ ...prev, ...fresh }));
+      })
+      .finally(() => {
+        linksInFlight.current = false;
+      });
+  }, [bookId]);
   const [saveState, setSaveState] = useState<"saved" | "pending" | "saving" | "error">("saved");
   const [refreshing, setRefreshing] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
@@ -541,7 +582,7 @@ export function ColoringPlan({
             A first cover is drawn while the pages are; three more per run if you want to choose.
           </p>
           <div className="mt-5">
-            <CoverStudio bookId={bookId} title={title} initial={cover} pro={canExport} />
+            <CoverStudio bookId={bookId} title={title} initial={cover} pro={canExport} onChosenUrl={followChosenCover} />
           </div>
         </section>
       ) : null}
@@ -570,7 +611,12 @@ export function ColoringPlan({
               subtitle={subtitle || null}
               author={author}
               coverUrl={coverUrl}
-              pages={pages.map((page) => ({ position: page.position, scene: page.scene, url: page.url }))}
+              onPictureError={refreshLinks}
+              pages={pages.map((page) => ({
+                position: page.position,
+                scene: page.scene,
+                url: (page.image_path && freshPageUrls[page.image_path]) || page.url,
+              }))}
               blankVersos={blankVersos}
             />
           </section>

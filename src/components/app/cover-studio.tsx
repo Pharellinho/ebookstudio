@@ -104,6 +104,7 @@ export function CoverStudio({
   title,
   initial,
   pro,
+  onChosenUrl,
 }: {
   bookId: string;
   /** The book's current title, to spot covers drawn under an older one. */
@@ -111,6 +112,8 @@ export function CoverStudio({
   initial: CoverState;
   /** The account is on Pro: cover runs are paid in credits. False on free. */
   pro: boolean;
+  /** Told the chosen cover's URL whenever it changes (another pick, a new run). */
+  onChosenUrl?: (url: string) => void;
 }) {
   const [state, setState] = useState<CoverState>(initial);
   const [generating, setGenerating] = useState(false);
@@ -172,6 +175,13 @@ export function CoverStudio({
 
   const remaining = Math.max(0, COVER_RUN_CAP - state.runs);
   const chosen = state.candidates.find((c) => c.path === state.chosen) ?? null;
+  /* The coloring book's reader shows the chosen cover: it follows a new pick
+     here. Never told "none": the reader may hold a cover this tab has not
+     heard of yet (the welcome cover, drawn while the pages were). */
+  const chosenUrl = chosen?.url ?? null;
+  useEffect(() => {
+    if (chosenUrl) onChosenUrl?.(chosenUrl);
+  }, [chosenUrl, onChosenUrl]);
   /* Runs come in threes; the welcome cover stands apart and never counts as one. */
   const fromRuns = state.candidates.filter((c) => !c.welcome);
   const welcome = state.candidates.find((c) => c.welcome) ?? null;

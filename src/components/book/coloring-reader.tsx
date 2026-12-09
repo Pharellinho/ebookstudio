@@ -34,6 +34,7 @@ export function ColoringReader({
   coverUrl,
   pages,
   blankVersos = false,
+  onPictureError,
 }: {
   title: string;
   subtitle: string | null;
@@ -41,6 +42,8 @@ export function ColoringReader({
   coverUrl: string | null;
   pages: ColoringReaderPage[];
   blankVersos?: boolean;
+  /** A picture (cover or page) did not load: its signed link lasts ten minutes. */
+  onPictureError?: () => void;
 }) {
   const deck = useRef<DeckControls | null>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -54,7 +57,13 @@ export function ColoringReader({
       <Scaled key="cover">
         {coverUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={coverUrl} alt={`Cover of ${title}`} draggable={false} className="h-full w-full object-cover" />
+          <img
+            src={coverUrl}
+            alt={`Cover of ${title}`}
+            draggable={false}
+            onError={onPictureError}
+            className="h-full w-full object-cover"
+          />
         ) : (
           <div className="flex h-full flex-col justify-end bg-primary p-8 text-on-primary">
             <p className="font-display text-[2rem] font-extrabold leading-tight">{title}</p>
@@ -89,6 +98,7 @@ export function ColoringReader({
               src={page.url}
               alt={`Page ${page.position + 1}: ${page.scene}`}
               draggable={false}
+              onError={onPictureError}
               className="h-full w-full object-contain p-5"
             />
           ) : (
@@ -105,7 +115,7 @@ export function ColoringReader({
       }
     }
     return out;
-  }, [title, subtitle, author, coverUrl, pages, blankVersos]);
+  }, [title, subtitle, author, coverUrl, pages, blankVersos, onPictureError]);
 
   const total = sheets.length;
   const index = position.total === total ? position.index : 0;
