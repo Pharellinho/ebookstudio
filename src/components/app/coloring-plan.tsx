@@ -20,6 +20,7 @@ import { BookCardActions } from "@/components/app/book-card-actions";
 import { ColoringPages, type ColoringPageView, type ColoringPagesControls } from "@/components/app/coloring-pages";
 import { CoverStudio, type CoverState } from "@/components/app/cover-studio";
 import { ColoringReader } from "@/components/book/coloring-reader";
+import { PrintOrderCard } from "@/components/app/print-order-card";
 import {
   MAX_COLORING_PAGES,
   MIN_COLORING_PAGES,
@@ -683,6 +684,8 @@ export function ColoringPlan({
               </p>
             ) : null}
           </section>
+
+          <PrintOrderCard bookId={bookId} coverKey={coverUrl} />
         </>
       ) : null}
 

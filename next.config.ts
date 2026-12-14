@@ -62,6 +62,15 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     // A glob, not a path: square brackets would be read as a character class.
     "/api/books/*/export/*": ["./node_modules/@sparticuz/chromium/bin/**"],
+    /* The fonts embedded in the files sent to the printer (src/lib/export/
+       fonts.ts reads them from disk). Every route that may build those
+       files: the Stripe webhook and the print routes submit a paid order
+       in after(), the Lulu webhook may retry one. */
+    "/api/billing/webhook": ["./src/lib/export/fonts/**"],
+    "/api/books/*/print": ["./src/lib/export/fonts/**"],
+    "/api/books/*/print/**": ["./src/lib/export/fonts/**"],
+    "/api/webhooks/lulu": ["./src/lib/export/fonts/**"],
+    "/api/cron/print-orders": ["./src/lib/export/fonts/**"],
   },
 };
 

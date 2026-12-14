@@ -170,3 +170,209 @@ function escapeHtml(value: string) {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 }
+
+/* ------------------------------------------------------------------ */
+/* Printed copies                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The three emails of a printed-copy order: sent to the printer, shipped,
+ * refunded. Transactional (the author paid for something), so no
+ * unsubscribe header. Same contract as the waitlist email: never throws,
+ * says whether it went out and why not. Plain English, one short message
+ * each, with a link back to the book when we know which one it is.
+ */
+
+type PrintEmailResult = { sent: boolean; reason?: string };
+
+export type PrintOrderConfirmedInput = {
+  to: string;
+  title: string;
+  orderId: string;
+  /** One sentence about delivery time, or null when the printer gave no estimate. */
+  deliveryNote: string | null;
+  bookId?: string | null;
+};
+
+export type PrintOrderShippedInput = {
+  to: string;
+  title: string;
+  trackingUrl: string | null;
+  carrier: string | null;
+  bookId?: string | null;
+};
+
+export type PrintOrderRefundedInput = {
+  to: string;
+  title: string;
+  /** The refunded amount, already formatted ("$24.98"). */
+  amountLabel: string;
+  /** Why, in one plain sentence. */
+  reason: string;
+  bookId?: string | null;
+};
+
+export async function sendPrintOrderConfirmed(input: PrintOrderConfirmedInput): Promise<PrintEmailResult> {
+  const title = displayTitle(input.title);
+  return sendPrintEmail({
+    to: input.to,
+    subject: `Your printed copy of "${title}" is on its way to the printer`,
+    heading: "Your book is at the printer",
+    paragraphs: [
+      `We've sent "${title}" to our print partner. It will be printed to order as an 8.5 × 11 in paperback and shipped to the address you gave at checkout.`,
+      input.deliveryNote ?? "We'll email you again as soon as it ships.",
+      input.deliveryNote ? "We'll email you again as soon as it ships, with a tracking link when the carrier provides one." : null,
+      `Order reference: ${input.orderId.slice(0, 8).toUpperCase()}`,
+    ],
+    link: bookLink(input.bookId, "Open your book"),
+    tag: "print confirmed",
+  });
+}
+
+export async function sendPrintOrderShipped(input: PrintOrderShippedInput): Promise<PrintEmailResult> {
+  const title = displayTitle(input.title);
+  const carrier = input.carrier?.trim() || null;
+  return sendPrintEmail({
+    to: input.to,
+    subject: `Your printed copy of "${title}" has shipped`,
+    heading: "Your book has shipped",
+    paragraphs: [
+      `Good news: your paperback of "${title}" is printed and on its way${carrier ? ` with ${carrier}` : ""}.`,
+      input.trackingUrl
+        ? "You can follow the parcel with the tracking link below."
+        : "The carrier did not give us a tracking link for this parcel. It should arrive within the delivery time shown at checkout.",
+    ],
+    link: input.trackingUrl ? { url: input.trackingUrl, label: "Track your parcel" } : bookLink(input.bookId, "Open your book"),
+    tag: "print shipped",
+  });
+}
+
+export async function sendPrintOrderRefunded(input: PrintOrderRefundedInput): Promise<PrintEmailResult> {
+  const title = displayTitle(input.title);
+  return sendPrintEmail({
+    to: input.to,
+    subject: `Your printed copy of "${title}" has been refunded`,
+    heading: "We've refunded your order",
+    paragraphs: [
+      input.reason,
+      `We've refunded ${input.amountLabel} in full to the card you paid with. Depending on your bank, it can take 5 to 10 business days to show on your statement.`,
+      `Sorry about this. If you'd like to try again or have a question, just reply to this email.`,
+    ],
+    link: bookLink(input.bookId, "Open your book"),
+    tag: "print refunded",
+  });
+}
+
+/**
+ * A printed-copy order that needs a person: the printer hit an error on a
+ * paid job, or a job could not be canceled after its refund (it will ship).
+ * Sent to PRINT_ALERT_EMAIL, or the support address when that is unset.
+ * Never throws.
+ */
+export async function sendPrintOrderAlert(input: {
+  orderId: string;
+  title: string;
+  problem: string;
+  details: (string | null)[];
+}): Promise<PrintEmailResult> {
+  const to = process.env.PRINT_ALERT_EMAIL?.trim() || site.contactEmail;
+  return sendPrintEmail({
+    to,
+    subject: `[Print order] ${input.problem}: ${displayTitle(input.title)}`,
+    heading: input.problem,
+    paragraphs: [`Order ${input.orderId}`, ...input.details],
+    link: null,
+    tag: "print alert",
+  });
+}
+
+function displayTitle(title: string): string {
+  const clean = title.replace(/\s+/g, " ").trim();
+  if (!clean) return "your coloring book";
+  return clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
+}
+
+function bookLink(bookId: string | null | undefined, label: string): { url: string; label: string } | null {
+  if (!bookId) return null;
+  return { url: `${site.url}/coloring/${encodeURIComponent(bookId)}`, label };
+}
+
+async function sendPrintEmail(input: {
+  to: string;
+  subject: string;
+  heading: string;
+  paragraphs: (string | null)[];
+  link: { url: string; label: string } | null;
+  tag: string;
+}): Promise<PrintEmailResult> {
+  const resend = getResend();
+  if (!resend) return { sent: false, reason: "missing-api-key" };
+  const from = fromAddress();
+  if (!from) return { sent: false, reason: "missing-from-email" };
+
+  const paragraphs = input.paragraphs.filter((paragraph): paragraph is string => Boolean(paragraph));
+  try {
+    const { error } = await resend.emails.send({
+      from,
+      to: input.to,
+      replyTo: supportEmail,
+      subject: input.subject,
+      html: renderPrintHtml({ ...input, paragraphs }),
+      text: [
+        input.heading,
+        "",
+        ...paragraphs.flatMap((paragraph) => [paragraph, ""]),
+        ...(input.link ? [`${input.link.label}: ${input.link.url}`, ""] : []),
+        `Questions? ${supportEmail}`,
+        site.name,
+      ].join("\n"),
+    });
+    if (error) {
+      console.error(`Resend ${input.tag} email failed`, error.message);
+      return { sent: false, reason: error.message };
+    }
+    return { sent: true };
+  } catch (error) {
+    console.error(`Resend ${input.tag} email threw`, error instanceof Error ? error.message : error);
+    return { sent: false, reason: error instanceof Error ? error.message : "unknown" };
+  }
+}
+
+/* Inline styles only: mail clients ignore stylesheets. The honey of the
+   app's primary colour on a warm white, black text. */
+function renderPrintHtml(input: {
+  subject: string;
+  heading: string;
+  paragraphs: string[];
+  link: { url: string; label: string } | null;
+}) {
+  const body = input.paragraphs
+    .map((paragraph) => `<p style="margin:0 0 16px;font-size:15px;line-height:1.6;">${escapeHtml(paragraph)}</p>`)
+    .join("\n      ");
+  const button = input.link
+    ? `<p style="margin:24px 0;">
+        <a href="${escapeHtml(input.link.url)}" style="display:inline-block;padding:12px 20px;border-radius:999px;background:#d4a017;color:#111111;font-size:15px;font-weight:700;text-decoration:none;">${escapeHtml(input.link.label)}</a>
+      </p>`
+    : "";
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${escapeHtml(input.subject)}</title>
+  </head>
+  <body style="margin:0;padding:0;background:#faf6ef;color:#111111;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+    <div style="max-width:560px;margin:0 auto;padding:32px 20px;">
+      <p style="margin:0 0 8px;font-size:13px;color:#b8860b;font-weight:700;">${escapeHtml(site.name)}</p>
+      <h1 style="margin:0 0 20px;font-size:22px;line-height:1.3;font-weight:700;">${escapeHtml(input.heading)}</h1>
+      ${body}
+      ${button}
+      <p style="margin:28px 0 0;font-size:13px;line-height:1.5;color:#666666;">
+        Questions? Reply to this email or write to
+        <a href="mailto:${escapeHtml(supportEmail)}" style="color:#666666;">${escapeHtml(supportEmail)}</a>.
+      </p>
+    </div>
+  </body>
+</html>`;
+}

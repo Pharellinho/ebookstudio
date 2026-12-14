@@ -99,7 +99,7 @@ function readMe(input: {
  * until the PDF is saved: two PDFs of a 40-page book went past the memory
  * of a Vercel function.
  */
-type Picture = { png: Buffer; idat: Buffer; width: number; height: number };
+export type Picture = { png: Buffer; idat: Buffer; width: number; height: number };
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -127,7 +127,7 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 /** Decodes one stored page (the only full-size copy in memory, briefly) into a 1-bit picture. */
-function toPicture(source: Buffer): Picture {
+export function toPicture(source: Buffer): Picture {
   const { width, height, data } = PNG.sync.read(source);
   const stride = Math.ceil(width / 8) + 1; // a filter byte (0: none) before each row
   const raw = Buffer.alloc(stride * height); // all zero: ink
@@ -156,20 +156,65 @@ function toPicture(source: Buffer): Picture {
 /* Same sheet and margin as the front pages of coloring-pdf. */
 const PICTURE_MARGIN = 36; // 0.5 in, KDP's minimum is 0.25
 
+/*
+ * The "print" layout, for a printed and bound book (Lulu): 0.5 in from the
+ * top, the bottom and the outer edge, 0.75 in on the binding side, where
+ * the pages curve into the spine and a picture set too close disappears
+ * into the fold. The binding is on the left of a right-hand page (an odd
+ * page number) and on the right of a left-hand one.
+ */
+const PRINT_MARGIN = 36; // 0.5 in
+const PRINT_INSIDE_MARGIN = 54; // 0.75 in
+
+export type WithPicturesOptions = {
+  /** A blank page after every picture, so markers never show through. */
+  blankVersos: boolean;
+  /** "centered" (default): the same margin all round, as in the download. "print": a wider binding margin. */
+  layout?: "centered" | "print";
+  /** Blank pages appended at the end until the file has this many pages. */
+  padTo?: number;
+};
+
+/** Where a picture may sit on page number `pageNumber` (1-based), in PDF points from the bottom left. */
+function pictureBox(
+  sheet: { width: number; height: number },
+  layout: "centered" | "print",
+  pageNumber: number,
+): { x: number; y: number; width: number; height: number } {
+  if (layout === "print") {
+    const recto = pageNumber % 2 === 1;
+    const left = recto ? PRINT_INSIDE_MARGIN : PRINT_MARGIN;
+    const right = recto ? PRINT_MARGIN : PRINT_INSIDE_MARGIN;
+    return {
+      x: left,
+      y: PRINT_MARGIN,
+      width: sheet.width - left - right,
+      height: sheet.height - PRINT_MARGIN * 2,
+    };
+  }
+  return {
+    x: PICTURE_MARGIN,
+    y: PICTURE_MARGIN,
+    width: sheet.width - PICTURE_MARGIN * 2,
+    height: sheet.height - PICTURE_MARGIN * 2,
+  };
+}
+
 /**
  * The pictures appended to a PDF that holds the front pages, each one
  * fitted inside the margins, keeping its shape, as a 1-bit image whose
  * pixels are the PNG's own.
  */
-async function withPictures(
+export async function withPictures(
   front: Buffer,
   pictures: Picture[],
-  blankVersos: boolean,
+  options: WithPicturesOptions,
 ): Promise<{ file: Buffer; pages: number }> {
+  const layout = options.layout ?? "centered";
   const pdf = await PDFDocument.load(front, { updateMetadata: false });
   const sheet = pdf.getPage(0).getSize();
-  const box = { width: sheet.width - PICTURE_MARGIN * 2, height: sheet.height - PICTURE_MARGIN * 2 };
   for (const picture of pictures) {
+    const box = pictureBox(sheet, layout, pdf.getPageCount() + 1);
     const image = pdf.context.register(
       pdf.context.stream(picture.idat, {
         Type: "XObject",
@@ -185,34 +230,33 @@ async function withPictures(
     const scale = Math.min(box.width / picture.width, box.height / picture.height);
     const width = picture.width * scale;
     const height = picture.height * scale;
+    /* Centred: the very arithmetic the download always used, so its files
+       do not move by a rounding digit. */
+    const x = layout === "print" ? box.x + (box.width - width) / 2 : (sheet.width - width) / 2;
+    const y = layout === "print" ? box.y + (box.height - height) / 2 : (sheet.height - height) / 2;
     const page = pdf.addPage([sheet.width, sheet.height]);
     const name = page.node.newXObject("Image", image);
     page.pushOperators(
       pushGraphicsState(),
-      concatTransformationMatrix(width, 0, 0, height, (sheet.width - width) / 2, (sheet.height - height) / 2),
+      concatTransformationMatrix(width, 0, 0, height, x, y),
       drawObject(name),
       popGraphicsState(),
     );
-    if (blankVersos) pdf.addPage([sheet.width, sheet.height]);
+    if (options.blankVersos) pdf.addPage([sheet.width, sheet.height]);
   }
+  /* A printer binds a set number of pages (Lulu: 32 at least, an even
+     count); the rest of the book is blank paper. */
+  while (options.padTo && pdf.getPageCount() < options.padTo) pdf.addPage([sheet.width, sheet.height]);
   const bytes = await pdf.save({ useObjectStreams: true });
   return { file: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), pages: pdf.getPageCount() };
 }
 
-export async function renderColoringPack(input: {
-  book: BookRow;
-  cover: CoverImage | null;
-  /** Dev bench only: build the print files even under KDP's page minimum. */
-  ignoreMinimum?: boolean;
-}): Promise<{ file: Buffer; name: string; pages: number }> {
-  const { book } = input;
-  const settings = parseColoringSettings(book.settings ?? null);
-  const blankVersos = settings && settings !== "invalid" ? Boolean(settings.blankVersos) : false;
-  const title = book.title ?? book.outline?.title ?? "Coloring book";
-  const subtitle = book.subtitle ?? book.outline?.subtitle ?? null;
-  const author = (book.cover_author ?? "").trim();
-
-  const rows = await listPages(book.id);
+/**
+ * Every picture of a finished coloring book, in page order, as 1-bit
+ * pictures. Throws "pages_not_ready" unless every page is drawn.
+ */
+export async function loadColoringPictures(bookId: string): Promise<Picture[]> {
+  const rows = await listPages(bookId);
   const ready = rows.filter((row) => row.status === "ready" && row.image_path);
   if (rows.length === 0 || ready.length !== rows.length) throw new Error("pages_not_ready");
 
@@ -229,6 +273,33 @@ export async function renderColoringPack(input: {
     pictures.push(toPicture(stored[index]));
     stored[index] = Buffer.alloc(0);
   }
+  return pictures;
+}
+
+/** The two lines on the back of a coloring book's print cover. */
+export function coloringCoverDescription(book: BookRow, pictures: number): string[] {
+  const settings = parseColoringSettings(book.settings ?? null);
+  const ageLabel = settings && settings !== "invalid" ? ageBandLabel(settings.ageBand) : null;
+  return [
+    `A coloring book of ${pictures} pictures${ageLabel ? `, for ages ${ageLabel}` : ""}.`,
+    "Bold black lines on white, one picture per page, 8.5 × 11 inches.",
+  ];
+}
+
+export async function renderColoringPack(input: {
+  book: BookRow;
+  cover: CoverImage | null;
+  /** Dev bench only: build the print files even under KDP's page minimum. */
+  ignoreMinimum?: boolean;
+}): Promise<{ file: Buffer; name: string; pages: number }> {
+  const { book } = input;
+  const settings = parseColoringSettings(book.settings ?? null);
+  const blankVersos = settings && settings !== "invalid" ? Boolean(settings.blankVersos) : false;
+  const title = book.title ?? book.outline?.title ?? "Coloring book";
+  const subtitle = book.subtitle ?? book.outline?.subtitle ?? null;
+  const author = (book.cover_author ?? "").trim();
+
+  const pictures = await loadColoringPictures(book.id);
 
   /* The front pages (cover, title, "belongs to") come from coloring-pdf,
      the pictures are added here; one PDF after the other. */
@@ -242,10 +313,9 @@ export async function renderColoringPack(input: {
       variant,
       blankVersos,
     });
-  const digital = await withPictures((await front("digital")).file, pictures, false);
-  const print = await withPictures((await front("print")).file, pictures, blankVersos);
+  const digital = await withPictures((await front("digital")).file, pictures, { blankVersos: false });
+  const print = await withPictures((await front("print")).file, pictures, { blankVersos });
   const hasInterior = print.pages >= KDP_MIN_INTERIOR_PAGES || Boolean(input.ignoreMinimum);
-  const ageLabel = settings && settings !== "invalid" ? ageBandLabel(settings.ageBand) : null;
   /* The print cover: dimensions from KDP's arithmetic for this exact
      interior, never guessed; the wrap draws whatever it is handed. */
   const printCover =
@@ -255,10 +325,7 @@ export async function renderColoringPack(input: {
           title,
           subtitle,
           author,
-          description: [
-            `A coloring book of ${pictures.length} pictures${ageLabel ? `, for ages ${ageLabel}` : ""}.`,
-            "Bold black lines on white, one picture per page, 8.5 × 11 inches.",
-          ],
+          description: coloringCoverDescription(book, pictures.length),
           dimensions: kdpCoverDimensions({ pageCount: print.pages, trimWidth: 8.5, trimHeight: 11, paper: "white" }),
         })
       : null;

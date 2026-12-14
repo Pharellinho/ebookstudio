@@ -12,6 +12,11 @@ import type { PDFFont } from "pdf-lib";
  * form (Ł → L, ễ → e, → → ->) or, failing that, left out. The cover picture
  * itself still carries the real title; this only touches the type pdf-lib
  * draws (back cover, spine, coloring title page).
+ *
+ * The print files sent to a printer use an embedded font instead (DM Sans,
+ * see fonts.ts). pdf-lib does not throw there: it would print an empty box
+ * for a missing glyph. The same filter applies, against that font's own
+ * character set, so the printed book never shows one.
  */
 
 /* Letters and signs whose plain form Unicode decomposition does not give. */

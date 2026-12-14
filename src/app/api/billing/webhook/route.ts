@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { getStripe, stripeConfigured, Stripe } from "@/lib/billing/stripe";
 import {
   grantForPaidInvoice,
@@ -7,6 +7,8 @@ import {
   zeroForDispute,
   zeroForFailedRenewal,
 } from "@/lib/billing/subscription";
+import { findOrderByPaymentIntent, markOrderExpired } from "@/lib/print/orders";
+import { cancelPrinterJobOf, settlePaidCheckout, submitPrintOrder, sweepPrintOrders } from "@/lib/print/process";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 
 /**
@@ -19,6 +21,33 @@ import { getSupabaseAdmin } from "@/lib/supabase/admin";
  * to apply twice — so even two deliveries racing each other move credits
  * once.
  */
+
+/* A paid printed copy is sent to the printer right after this answers, in
+   after(): rendering and uploading the files takes longer than Stripe waits
+   for a webhook. after() lives as long as the function, hence 300 s. If it
+   is cut short, the order stays paid/preparing and the sweep (or the next
+   GET of the print route) picks it up again. */
+export const maxDuration = 300;
+
+/** A Checkout opened by the print route (one-time payment for a paperback). */
+function isPrintCheckout(session: Stripe.Checkout.Session): boolean {
+  return session.mode === "payment" && session.metadata?.kind === "print_order";
+}
+
+/**
+ * A print Checkout that is paid (card: on completion; delayed methods: on
+ * async_payment_succeeded). Recording the payment happens here, inside the
+ * handler, so a database error is a 500 and Stripe retries. Submitting to
+ * the printer runs after the answer; submitPrintOrder never throws and its
+ * claim makes a second delivery of the event harmless.
+ */
+async function settlePrintCheckout(session: Stripe.Checkout.Session): Promise<void> {
+  const orderId = await settlePaidCheckout(session);
+  after(async () => {
+    if (orderId) await submitPrintOrder(orderId);
+    await sweepPrintOrders();
+  });
+}
 
 async function alreadyHandled(eventId: string): Promise<boolean> {
   const supabase = getSupabaseAdmin();
@@ -56,11 +85,25 @@ export async function POST(request: Request) {
     switch (event.type) {
       case "checkout.session.completed": {
         const session = event.data.object;
+        if (isPrintCheckout(session)) {
+          await settlePrintCheckout(session);
+          break;
+        }
         if (session.mode !== "subscription" || !session.subscription) break;
         const id = typeof session.subscription === "string" ? session.subscription : session.subscription.id;
         const subscription = await stripe.subscriptions.retrieve(id);
         const owner = session.client_reference_id ?? session.metadata?.clerk_user_id ?? undefined;
         await syncSubscription(subscription, owner);
+        break;
+      }
+      case "checkout.session.async_payment_succeeded": {
+        const session = event.data.object;
+        if (isPrintCheckout(session)) await settlePrintCheckout(session);
+        break;
+      }
+      case "checkout.session.expired": {
+        const session = event.data.object;
+        if (isPrintCheckout(session)) await markOrderExpired(session.id);
         break;
       }
       case "customer.subscription.created":
@@ -83,7 +126,13 @@ export async function POST(request: Request) {
         break;
       }
       case "charge.refunded": {
-        await removeCreditsForRefund(event.data.object);
+        const charge = event.data.object;
+        await removeCreditsForRefund(charge);
+        /* A printed copy refunded by hand in Stripe: its printer job may
+           still be open, and would print and ship for free. */
+        const paymentIntent = typeof charge.payment_intent === "string" ? charge.payment_intent : charge.payment_intent?.id;
+        const printOrder = paymentIntent ? await findOrderByPaymentIntent(paymentIntent) : null;
+        if (printOrder?.status === "refunded") after(() => cancelPrinterJobOf(printOrder.id));
         break;
       }
       case "customer.subscription.pending_update_expired": {

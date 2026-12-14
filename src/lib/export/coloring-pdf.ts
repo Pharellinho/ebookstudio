@@ -1,5 +1,6 @@
 import "server-only";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
+import { embedPrintFonts } from "@/lib/export/fonts";
 import { pdfSafeText } from "@/lib/export/pdf-text";
 
 /**
@@ -11,6 +12,10 @@ import { pdfSafeText } from "@/lib/export/pdf-text";
  * "digital": cover first, for selling as a file.
  * "print": no cover (KDP takes it separately); optionally a blank page
  * behind every picture so markers never show through.
+ *
+ * `fonts: "embedded"` sets the two front pages in DM Sans embedded in the
+ * file instead of the built-in Helvetica: a print shop such as Lulu refuses
+ * a PDF whose fonts are not embedded. The download keeps Helvetica.
  */
 
 const PAGE = { width: 612, height: 792 }; // 8.5 × 11 in at 72 pt
@@ -28,6 +33,8 @@ export type ColoringPdfInput = {
   cover: { data: Buffer; type: "png" | "jpg" } | null;
   variant: "digital" | "print";
   blankVersos: boolean;
+  /** "standard" (default): the PDF's built-in Helvetica. "embedded": DM Sans inside the file, for a printer. */
+  fonts?: "standard" | "embedded";
 };
 
 function centered(page: PDFPage, text: string, font: PDFFont, size: number, y: number, color = INK) {
@@ -59,8 +66,13 @@ export async function renderColoringPdf(input: ColoringPdfInput): Promise<{ file
   if (input.author) pdf.setAuthor(input.author);
   pdf.setProducer("EbookStudio");
   pdf.setCreator("EbookStudio");
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const regular = await pdf.embedFont(StandardFonts.Helvetica);
+  const { bold, regular } =
+    input.fonts === "embedded"
+      ? await embedPrintFonts(pdf)
+      : {
+          bold: await pdf.embedFont(StandardFonts.HelveticaBold),
+          regular: await pdf.embedFont(StandardFonts.Helvetica),
+        };
 
   // Cover, full bleed, digital only.
   if (input.variant === "digital" && input.cover) {
@@ -73,7 +85,8 @@ export async function renderColoringPdf(input: ColoringPdfInput): Promise<{ file
     page.drawImage(image, { x: (PAGE.width - width) / 2, y: (PAGE.height - height) / 2, width, height });
   }
 
-  // Title page. Helvetica sets only WinAnsi: "Łukasz" or an emoji would throw.
+  // Title page. Helvetica sets only WinAnsi: "Łukasz" or an emoji would throw;
+  // DM Sans has more letters but no emoji. pdfSafeText keeps what the font has.
   {
     const page = pdf.addPage([PAGE.width, PAGE.height]);
     const subtitle = input.subtitle ? pdfSafeText(input.subtitle, regular) : "";

@@ -15,6 +15,7 @@ import {
 } from "pdf-lib";
 import { PNG } from "pngjs";
 import { decode as decodeJpeg } from "jpeg-js";
+import { embedPrintFonts } from "@/lib/export/fonts";
 import { pdfSafeText } from "@/lib/export/pdf-text";
 
 /**
@@ -62,6 +63,12 @@ export type CoverWrapInput = {
   backColor?: string | null;
   /** Draw the trim and safety lines, for checking a proof. Never for a printer. */
   guides?: boolean;
+  /**
+   * "standard" (default): the PDF's built-in Helvetica, enough for KDP and
+   * the download. "embedded": DM Sans inside the file, which a printer such
+   * as Lulu requires (it rejects fonts that are not embedded).
+   */
+  fonts?: "standard" | "embedded";
 };
 
 const PT = 72;
@@ -180,10 +187,16 @@ export async function renderCoverWrap(input: CoverWrapInput): Promise<Buffer> {
   if (input.author) pdf.setAuthor(input.author);
   pdf.setProducer("EbookStudio");
   pdf.setCreator("EbookStudio");
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const regular = await pdf.embedFont(StandardFonts.Helvetica);
+  const { bold, regular } =
+    input.fonts === "embedded"
+      ? await embedPrintFonts(pdf)
+      : {
+          bold: await pdf.embedFont(StandardFonts.HelveticaBold),
+          regular: await pdf.embedFont(StandardFonts.Helvetica),
+        };
   const page = pdf.addPage([totalW, totalH]);
-  /* Helvetica sets only WinAnsi; anything else would throw mid-pack. */
+  /* Helvetica sets only WinAnsi; anything else would throw mid-pack. An
+     embedded font has its own gaps (no emoji); the same filter covers both. */
   const title = pdfSafeText(input.title, bold);
   const subtitle = input.subtitle ? pdfSafeText(input.subtitle, regular) : "";
   const author = pdfSafeText(input.author, regular);

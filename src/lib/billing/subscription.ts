@@ -4,6 +4,8 @@ import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { isPlanId, tierFor, type CreditTier, type PlanId } from "@/lib/billing/plans";
 import { getStripe, tierOfPriceId, tierOfSubscription } from "@/lib/billing/stripe";
 import { adjustCredits, creditsBoughtByInvoice, creditsTakenForCharge, setCredits } from "@/lib/billing/credits";
+import { findOrderByPaymentIntent, markRefunded } from "@/lib/print/orders";
+import type { PrintOrderRow } from "@/lib/print/types";
 
 /**
  * What the app knows about an account's subscription and credits. Written
@@ -43,6 +45,9 @@ const BILLING_COLUMNS =
    retries the card; the account page says the payment failed, and the
    new cycle's credits only arrive once it is paid. */
 const ACTIVE_STATUSES = new Set(["active", "trialing", "past_due"]);
+
+/** The metadata `kind` the print checkout writes on its session and PaymentIntent. */
+const PRINT_ORDER_KIND = "print_order";
 
 type Admin = NonNullable<ReturnType<typeof getSupabaseAdmin>>;
 
@@ -114,12 +119,18 @@ export async function liveSubscriptionOf(customerId: string): Promise<Stripe.Sub
  * newest one can be paid. Two tabs on /upgrade used to hold two valid
  * Checkouts, and paying both started two subscriptions on one account. A
  * page Stripe refuses to expire (a payment already under way) is left alone.
+ *
+ * Only subscription Checkouts: the same customer can have a printed copy's
+ * Checkout open in another tab, and opening /upgrade must not kill it.
  */
 export async function expireOpenCheckouts(customerId: string): Promise<void> {
   const stripe = getStripe();
   const { data } = await stripe.checkout.sessions.list({ customer: customerId, status: "open", limit: 20 });
+  const subscriptionCheckouts = data.filter(
+    (session) => session.mode === "subscription" && session.metadata?.kind !== PRINT_ORDER_KIND,
+  );
   await Promise.all(
-    data.map((session) =>
+    subscriptionCheckouts.map((session) =>
       stripe.checkout.sessions.expire(session.id).catch((error) => {
         console.error("could not expire checkout session", session.id, error);
       }),
@@ -388,13 +399,48 @@ export async function zeroForFailedRenewal(eventInvoice: Stripe.Invoice): Promis
 }
 
 /**
+ * Whether a charge paid for a printed copy rather than credits, and the
+ * order it paid when we can find it. The PaymentIntent of a print Checkout
+ * carries `kind: "print_order"`, which Stripe copies onto its charge; the
+ * print_orders row is asked too, so a charge whose metadata was lost (or
+ * edited in the dashboard) is still recognised. A database error throws: the
+ * webhook then answers 500 and Stripe retries, rather than this payment
+ * being mistaken for a subscription and taking credits away.
+ */
+async function printOrderOfCharge(charge: Stripe.Charge): Promise<{ isPrint: boolean; order: PrintOrderRow | null }> {
+  const paymentIntent = typeof charge.payment_intent === "string" ? charge.payment_intent : charge.payment_intent?.id;
+  const order = paymentIntent ? await findOrderByPaymentIntent(paymentIntent) : null;
+  return { isPrint: Boolean(order) || charge.metadata?.kind === PRINT_ORDER_KIND, order };
+}
+
+/**
  * A payment refunded in full: the credits it bought are taken back (down to
  * zero, never below). A partial refund is a goodwill gesture and leaves the
  * balance alone.
+ *
+ * A printed copy's payment bought no credits: its refund never touches the
+ * balance. Refunded in full (by our automatic refund, or by hand in the
+ * Stripe dashboard), its order is marked refunded so nothing is sent to the
+ * printer afterwards. A plain database write: the emails belong to the print
+ * flow (src/lib/print/process.ts), which sends its own when it refunds.
  */
 export async function removeCreditsForRefund(charge: Stripe.Charge): Promise<void> {
   const refunded = charge.amount_refunded ?? 0;
   if (!charge.id || refunded <= 0 || !charge.amount) return;
+
+  const print = await printOrderOfCharge(charge);
+  if (print.isPrint) {
+    const fully = charge.refunded === true || refunded >= charge.amount;
+    /* A shipped copy refunded by hand (a lost or damaged parcel, a
+       goodwill gesture) keeps its shipped status and tracking: only an
+       order that has not shipped becomes "refunded", which also stops its
+       printer job (see the Stripe webhook). */
+    const shipped = print.order?.status === "shipped" || print.order?.status === "delivered";
+    if (fully && print.order && print.order.status !== "refunded" && !shipped) {
+      await markRefunded(print.order.id, "refunded_in_stripe");
+    }
+    return;
+  }
   const customer = typeof charge.customer === "string" ? charge.customer : charge.customer?.id;
   const userId = await profileIdForCustomer(customer);
   if (!userId) return;
@@ -440,12 +486,26 @@ async function invoiceOfCharge(charge: Stripe.Charge): Promise<string | null> {
   }
 }
 
-/** A disputed payment (chargeback): its credits are frozen at zero. */
+/**
+ * A disputed payment (chargeback): its credits are frozen at zero.
+ *
+ * A printed copy's payment bought no credits, so its dispute leaves the
+ * balance alone; the order stays as it is (the book may already be printed
+ * or on its way) and the dispute is answered by hand in Stripe.
+ */
 export async function zeroForDispute(dispute: Stripe.Dispute): Promise<void> {
   if (!dispute.id) return;
   const chargeId = typeof dispute.charge === "string" ? dispute.charge : dispute.charge?.id;
   if (!chargeId) return;
   const charge = await getStripe().charges.retrieve(chargeId);
+  const print = await printOrderOfCharge(charge);
+  if (print.isPrint) {
+    console.warn("dispute on a printed copy: credits untouched, answer it in Stripe", {
+      dispute: dispute.id,
+      order: print.order?.id ?? null,
+    });
+    return;
+  }
   const customer = typeof charge.customer === "string" ? charge.customer : charge.customer?.id;
   const userId = await profileIdForCustomer(customer);
   if (!userId) return;

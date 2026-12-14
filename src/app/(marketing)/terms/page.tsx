@@ -10,6 +10,7 @@ import {
   creditsForNewBook,
   creditsForRegeneration,
 } from "@/lib/billing/plans";
+import { BOOK_PRICE, formatMoney } from "@/lib/print/catalog";
 
 export const metadata: Metadata = pageMetadata({
   title: "Terms of Service",
@@ -32,6 +33,10 @@ const regenFormats = formats.flatMap((format) => {
   return credits === null ? [] : [{ name: format.name, credits }];
 });
 const regenPrices = regenFormats.map((format) => `${format.name} ${format.credits}`).join(", ");
+/* Same for printed copies: the book price comes from the catalog the order
+   card and the checkout use. Shipping is quoted live, so it is not listed. */
+const printBookPrice = `${formatMoney(BOOK_PRICE.usd, "usd")} (or ${formatMoney(BOOK_PRICE.eur, "eur")} when paid in euros)`;
+
 const noRegenFormats = formats
   .filter((format) => creditsForRegeneration(format.slug) === null)
   .map((format) => format.name);
@@ -40,7 +45,7 @@ export default function TermsPage() {
   return (
     <LegalPage
       title="Terms of Service"
-      lastUpdated="December 3, 2026"
+      lastUpdated="December 13, 2026"
       intro={`These Terms apply when you use ${site.name}. By creating an account or using the site, you agree to them. If you do not agree, please do not use the service.`}
       contactPrompt="Questions about these Terms?"
       sections={[
@@ -100,13 +105,28 @@ export default function TermsPage() {
           number: "6.",
           heading: "Refunds and chargebacks",
           body: [
-            "Because generation costs are incurred as soon as you use the Service, payments are not refundable, except where the law requires a refund. This does not affect any rights you have as a consumer under the law of your country.",
+            "This section covers Pro subscription payments and credits. Printed copies have their own rules, in section 7.",
+            "Because generation costs are incurred as soon as you use the Service, subscription payments are not refundable, except where the law requires a refund. This does not affect any rights you have as a consumer under the law of your country.",
             "Failed generations are not charged: their credits are returned automatically, as described above.",
-            "If a payment is refunded in full, the credits it bought are removed from your balance. If you dispute a payment with your bank or card issuer (a chargeback), your credit balance is set to zero while the dispute is open, and we may suspend the account.",
+            "If a subscription payment is refunded in full, the credits it bought are removed from your balance. If you dispute a subscription payment with your bank or card issuer (a chargeback), your credit balance is set to zero while the dispute is open, and we may suspend the account.",
           ],
         },
         {
           number: "7.",
+          heading: "Printed copies",
+          body: [
+            "You can order a printed paperback copy of a finished coloring book you created with the Service. Each copy is printed to your order, from your own book, by our printing partner, Lulu Press, Inc., which prints and ships it on our behalf. The contract for the printed copy is with us.",
+            `Price: the book itself currently costs ${printBookPrice}, plus shipping. Shipping depends on the country and the speed you choose. The full price, book and shipping together, is shown before you pay, and that is the price you pay. Printed copies are paid by card through Stripe in a single payment; they are not paid with credits and are not part of a Pro plan.`,
+            "Where we ship: for now, printed copies ship only to the countries offered in the order form, where our partner prints locally. Because of this we do not expect import duties or customs fees on your order. The total shown at checkout is the full price you pay: nothing is added on top of it.",
+            "Delivery: the delivery time shown when you order, in business days, is an estimate of printing and shipping together, not a guarantee. If your copy has not arrived 30 days after the latest estimated date, it is treated as lost: tell us within the following 60 days (see below).",
+            "No right of withdrawal: each printed copy is made from your own book and to your order, so it is a good made to your specifications and clearly personalised. For that reason, the 14-day right of withdrawal for distance purchases does not apply to it (in the European Union, Article 16(c) of Directive 2011/83/EU; in France, Article L221-28, 3° of the Code de la consommation). You cannot cancel an order, or return or exchange a printed copy, because you changed your mind. You confirm that you understand this before you pay.",
+            `Damaged, misprinted or lost copies: if your copy arrives damaged or misprinted (for example, missing or badly printed pages, or a faulty binding or cover), or never arrives, email ${site.contactEmail} within 30 days of delivery (or, for a lost copy, within 90 days of the latest estimated delivery date), with your order details and, for a damaged or misprinted copy, a photo of the problem. We will then reprint and ship a new copy, or refund the order in full, at no cost to you. This does not limit the legal guarantee of conformity you have as a consumer under the law of your country, which still applies. Mistakes that are in the book itself as you created and approved it (its text, pictures, title or cover) are not printing defects.`,
+            "If we cannot print it: if our partner cannot print or ship your order, or rejects or cancels it, we refund the full amount you paid, book and shipping, to your original payment method automatically, and tell you by email.",
+            "You are responsible for giving a correct and complete shipping address at checkout. We pass your shipping details to our printing partner only to print and ship your order, as our Privacy Policy explains.",
+          ],
+        },
+        {
+          number: "8.",
           heading: "Fair use and limits",
           body: [
             "To keep the Service fast and reliable for everyone, some actions are limited per hour. For example, file exports are currently limited to a few per hour (about five), and generations and regenerations have their own hourly limits. If you reach a limit, wait a little and try again. Nothing in the Service is unlimited.",
@@ -114,7 +134,7 @@ export default function TermsPage() {
           ],
         },
         {
-          number: "8.",
+          number: "9.",
           heading: "Acceptable use",
           body: [
             "You must not use the Service to create or publish content that is illegal, sexual content involving minors, hateful or harassing, defamatory, fraudulent or deceptive, or that infringes someone else's copyright, trademark or privacy.",
@@ -123,17 +143,17 @@ export default function TermsPage() {
           ],
         },
         {
-          number: "9.",
+          number: "10.",
           heading: "Your content and ownership",
           body: [
             "You keep the rights to what you bring to the Service (your ideas, notes and edits). Between you and us, you own the ebooks, covers and coloring pages you create with the Service, and we do not claim ownership of them.",
             "With a Pro plan you may use, publish and sell what you create commercially, on any store or website, without paying royalties to us.",
             "Content is generated by artificial intelligence. It can contain mistakes, and similar ideas can produce similar text or images for other users. You are responsible for reviewing what you publish, checking facts, and making sure it is lawful, does not infringe anyone's rights, and follows the rules of the stores where you sell it (some stores ask you to disclose AI-generated content).",
-            "You give us permission to store, process and display your content only as needed to run the Service for you: to generate, save, show and export your books. We do not publish your books or sell them.",
+            "You give us permission to store, process and display your content only as needed to run the Service for you: to generate, save, show and export your books, and to print the copies you order. We do not publish your books or sell them.",
           ],
         },
         {
-          number: "10.",
+          number: "11.",
           heading: "Deleting your account",
           body: [
             "You can delete your account from your account settings. If you have an active Pro plan that still renews, you need to cancel it first. Deleting your account closes it for good: you can no longer sign in, open your books or download your files, and if Pro was still running until the end of a cancelled month, it ends right away without a refund. Download anything you want to keep before deleting.",
@@ -141,7 +161,7 @@ export default function TermsPage() {
           ],
         },
         {
-          number: "11.",
+          number: "12.",
           heading: "Suspension and termination by us",
           body: [
             "We may suspend or close an account that breaks these Terms, that we reasonably believe is involved in fraud or abuse, or where the law requires it. Where it is reasonable, we will tell you why and give you a chance to fix the problem first.",
@@ -149,7 +169,7 @@ export default function TermsPage() {
           ],
         },
         {
-          number: "12.",
+          number: "13.",
           heading: "No guarantee of results",
           body: [
             "We sell a tool to create books, not a promise of income. We do not guarantee that a book made with the Service will sell, earn any amount, rank in any store, or be accepted by any marketplace.",
@@ -157,7 +177,7 @@ export default function TermsPage() {
           ],
         },
         {
-          number: "13.",
+          number: "14.",
           heading: "Limitation of liability",
           body: [
             "To the maximum extent the law allows, we are not liable for indirect or consequential losses, such as lost profits, lost sales or lost data, arising from your use of the Service.",
@@ -166,12 +186,12 @@ export default function TermsPage() {
           ],
         },
         {
-          number: "14.",
+          number: "15.",
           heading: "Your responsibility to us",
           body: "If someone makes a claim against us because of content you published or because you broke these Terms, you agree to cover the reasonable costs that result, to the extent the law allows.",
         },
         {
-          number: "15.",
+          number: "16.",
           heading: "General",
           body: [
             `Notices to us must be sent by email to ${site.contactEmail}. We send notices to the email address on your account.`,
