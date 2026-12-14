@@ -1,7 +1,43 @@
 import "server-only";
+import { cache } from "react";
 import { clerkClient } from "@clerk/nextjs/server";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { cancelBillingOfDeletedAccount, loadBilling, type Billing } from "@/lib/billing/subscription";
+
+/**
+ * Why the signed-in user has no profile on this request. "unavailable" is
+ * on our side and passes (the database paused, slow or briefly down): the
+ * error screen retries on its own. The others need a person to look.
+ */
+export type ProfileSetupFailure =
+  | "unavailable"
+  | "clerk_unavailable"
+  | "clerk_user_missing"
+  | "not_configured"
+  | "no_email"
+  | "email_conflict"
+  | "insert_failed";
+
+/** The reasons that pass on their own: the error screen retries them before asking anything. */
+export function isTemporarySetupFailure(reason: ProfileSetupFailure): boolean {
+  return reason === "unavailable" || reason === "clerk_unavailable";
+}
+
+/** One per request (React cache): ensureProfile writes it, the app layout reads it. */
+export const profileSetupFailure = cache(
+  (): { reason: ProfileSetupFailure | null; detail: string | null; email: string | null } => ({
+    reason: null,
+    detail: null,
+    email: null,
+  }),
+);
+
+function failSetup(reason: ProfileSetupFailure, detail: string): null {
+  const holder = profileSetupFailure();
+  holder.reason = reason;
+  holder.detail = detail;
+  return null;
+}
 
 export type Profile = {
   id: string;
@@ -27,25 +63,57 @@ export async function ensureProfile(input: {
   const supabase = getSupabaseAdmin();
   if (!supabase) {
     console.error("ensureProfile: Supabase is not configured");
-    return null;
+    return failSetup("not_configured", "Supabase is not configured");
   }
 
   const email = input.email.trim().toLowerCase();
-  if (!email) return null;
+  if (!email) {
+    console.error("[profile] setup failed: the Clerk user has no email", { clerkUserId: input.clerkUserId });
+    return failSetup("no_email", "the Clerk user has no email address");
+  }
+
+  const readExisting = () =>
+    supabase
+      .from("profiles")
+      .select("id, email, display_name, image_url, is_founder")
+      .eq("id", input.clerkUserId)
+      .maybeSingle();
 
   /* Every signed-in page runs this, so the reads go out together instead of
      one after another, and the profile is only written when something on it
      actually changed. It used to cost four sequential round trips and a
      write on every click. */
-  const [isFounderEligible, { data: existing }, billing] = await Promise.all([
+  let [isFounderEligible, { data: existing, error: readError }, billing] = await Promise.all([
     resolveFounderEligibility(supabase, email),
-    supabase
-      .from("profiles")
-      .select("id, email, display_name, image_url, is_founder")
-      .eq("id", input.clerkUserId)
-      .maybeSingle(),
+    readExisting(),
     loadBilling(input.clerkUserId),
   ]);
+
+  /* A failed read is not "no profile yet". Treating it as one sent existing
+     users, paying ones included, down the insert path and onto the "couldn't
+     open your studio" screen whenever the database hiccuped or was waking
+     up. Read once more; if it still fails, say the database is unavailable
+     and write nothing. An error without a code is a network failure that
+     supabase-js has already retried three times (1 s, 2 s, 4 s): reading
+     again would only double the wait before the person sees anything. */
+  if (readError) {
+    if (readError.code) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      ({ data: existing, error: readError } = await readExisting());
+    }
+    if (readError) {
+      console.error("[profile] setup failed: profile read failed", {
+        clerkUserId: input.clerkUserId,
+        code: readError.code,
+        message: readError.message,
+      });
+      return failSetup("unavailable", `profile read failed: ${readError.code ?? ""} ${readError.message}`);
+    }
+    [isFounderEligible, billing] = await Promise.all([
+      resolveFounderEligibility(supabase, email),
+      loadBilling(input.clerkUserId),
+    ]);
+  }
 
   if (existing) {
     const next = {
@@ -53,8 +121,9 @@ export async function ensureProfile(input: {
       display_name: input.displayName ?? existing.display_name,
       image_url: input.imageUrl ?? existing.image_url,
       // Re-sync so false grants from older logic are corrected, and
-      // real founders who confirm after signup still get the flag.
-      is_founder: isFounderEligible,
+      // real founders who confirm after signup still get the flag. A failed
+      // waitlist read (null) proves nothing: the flag stays as it is.
+      is_founder: isFounderEligible ?? existing.is_founder,
     };
     const unchanged =
       existing.email === next.email &&
@@ -113,20 +182,36 @@ export async function ensureProfile(input: {
     email,
     display_name: input.displayName ?? null,
     image_url: input.imageUrl ?? null,
-    is_founder: isFounderEligible,
+    is_founder: isFounderEligible ?? false,
   };
   let { data: created, error } = await supabase.from("profiles").insert(row).select(PROFILE_COLUMNS).single();
+  let releaseOutcome: ReleaseOutcome | null = null;
 
-  /* 23505: a row already holds this id or this email. */
+  /* 23505: a row already holds this id, or (before migration 0020 made the
+     email non-unique) this email. */
   if (error?.code === "23505") {
     // The same id: two first requests raced, or the read above failed for
     // a moment. The row is there, so use it.
     const raced = await profileById(supabase, input.clerkUserId);
     if (raced) return raced;
 
+    // Only the email index sends us to releaseStaleEmail. After migration
+    // 0020 it no longer exists, and a 23505 can only be this user's own id:
+    // the row is there but could not be read just now, which passes.
+    const onEmail = `${error.message} ${error.details ?? ""}`.includes("profiles_email_idx");
+    if (!onEmail) {
+      console.error("[profile] setup failed: own row exists but could not be read", {
+        clerkUserId: input.clerkUserId,
+        message: error.message,
+      });
+      return failSetup("unavailable", `own profile row could not be read after ${error.message}`);
+    }
+
     // The same email under another Clerk id: see releaseStaleEmail. When it
-    // frees the address, the insert is tried once more.
-    if (await releaseStaleEmail(supabase, email, input.clerkUserId)) {
+    // frees the address (or finds it already free), the insert is tried once
+    // more.
+    releaseOutcome = await releaseStaleEmail(supabase, email, input.clerkUserId);
+    if (releaseOutcome === "released" || releaseOutcome === "no_holder") {
       /* The new account starts with its own free book. The old row's
          free_book_used is not carried over: a row that production Clerk
          answers 404 for may never have been a production account at all
@@ -147,8 +232,23 @@ export async function ensureProfile(input: {
   }
 
   if (error || !created) {
-    console.error("ensureProfile insert failed", error);
-    return null;
+    /* One line that says who and why: the logs only ever said "insert
+       failed 23505", which could not tell the causes apart. */
+    console.error("[profile] setup failed: insert failed", {
+      clerkUserId: input.clerkUserId,
+      code: error?.code ?? null,
+      message: error?.message ?? "no row returned",
+      releaseOutcome,
+    });
+    if (error?.code === "23505") {
+      return failSetup("email_conflict", `email held by another profile (release: ${releaseOutcome ?? "not tried"})`);
+    }
+    /* No Postgres code (network, timeout) or a PostgREST one: the database
+       did not answer properly, which passes. A Postgres code is a refusal
+       that will repeat, so a person has to look. */
+    const passing = !error?.code || error.code.startsWith("PGRST");
+    const detail = `profile insert failed: ${error?.code ?? ""} ${error?.message ?? "no row returned"}`;
+    return failSetup(passing ? "unavailable" : "insert_failed", detail);
   }
 
   return {
@@ -196,39 +296,73 @@ async function profileById(supabase: Admin, id: string): Promise<Profile | null>
  * deployments share this database with production, and their Clerk instance
  * knows none of the production users. To them every production user looks
  * deleted, and a test sign-up would strip a real customer's email.
+ *
+ * Every refusal is logged with its reason. On 14 Dec 2026 this returned
+ * "no" without a word in production (the guard was a raw sk_live_ prefix
+ * test) and a real account stayed locked out with nothing in the logs.
  */
-async function releaseStaleEmail(supabase: Admin, email: string, newUserId: string): Promise<boolean> {
-  if (!process.env.CLERK_SECRET_KEY?.startsWith("sk_live_")) return false;
+type ReleaseOutcome =
+  | "released"
+  | "not_production_clerk"
+  | "holder_lookup_failed"
+  | "no_holder"
+  | "holder_is_self"
+  | "still_owned"
+  | "clerk_lookup_failed"
+  | "release_failed";
 
-  const { data: holder } = await supabase.from("profiles").select("id").eq("email", email).maybeSingle();
-  if (!holder || holder.id === newUserId) return false;
+/** The production Clerk instance: its keys are pk_live_ / sk_live_ (spaces or quotes pasted around them do not count against it). */
+function isProductionClerk(): boolean {
+  const clean = (value: string | undefined) => value?.trim().replace(/^["']|["']$/g, "") ?? "";
+  return (
+    clean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY).startsWith("pk_live_") ||
+    clean(process.env.CLERK_SECRET_KEY).startsWith("sk_live_")
+  );
+}
+
+async function releaseStaleEmail(supabase: Admin, email: string, newUserId: string): Promise<ReleaseOutcome> {
+  const refuse = (outcome: ReleaseOutcome, details: Record<string, unknown> = {}): ReleaseOutcome => {
+    console.error("[profile] releaseStaleEmail refused", { outcome, newUserId, ...details });
+    return outcome;
+  };
+
+  if (!isProductionClerk()) return refuse("not_production_clerk");
+
+  const { data: holders, error: lookupError } = await supabase
+    .from("profiles")
+    .select("id")
+    .eq("email", email)
+    .limit(1);
+  if (lookupError) return refuse("holder_lookup_failed", { code: lookupError.code, message: lookupError.message });
+  const holder = holders?.[0];
+  if (!holder) return refuse("no_holder");
+  if (holder.id === newUserId) return refuse("holder_is_self");
 
   let deleted = false;
   try {
     const user = await (await clerkClient()).users.getUser(holder.id);
     const stillOwns = user.emailAddresses.some((address) => address.emailAddress.trim().toLowerCase() === email);
-    if (stillOwns) return false;
+    if (stillOwns) return refuse("still_owned", { holderId: holder.id });
   } catch (error) {
     // Only a clear "no such user" counts; a network error or a rate limit
     // proves nothing, and the next request will ask again.
     if ((error as { status?: unknown } | null)?.status !== 404) {
-      console.error("ensureProfile: could not look up the previous owner of", email, error);
-      return false;
+      return refuse("clerk_lookup_failed", { holderId: holder.id, error: String(error) });
     }
     deleted = true;
   }
 
-  const { error } = await supabase
+  const { data: released, error } = await supabase
     .from("profiles")
     .update({ email: `${holder.id}@released.invalid`, updated_at: new Date().toISOString() })
     .eq("id", holder.id)
-    .eq("email", email);
-  if (error) {
-    console.error("ensureProfile: could not release the email of", holder.id, error);
-    return false;
-  }
+    .eq("email", email)
+    .select("id");
+  if (error) return refuse("release_failed", { holderId: holder.id, code: error.code, message: error.message });
+  // Zero rows: the address moved between the read and this write (another
+  // request released it first). The insert is tried again either way.
 
-  if (deleted) {
+  if (deleted && released?.length) {
     // For a row made through the test instance this fails (its Stripe
     // customer is in test mode, production uses the live key) and is only
     // logged: there is nothing live to cancel.
@@ -239,18 +373,22 @@ async function releaseStaleEmail(supabase: Admin, email: string, newUserId: stri
     }
   }
 
-  return true;
+  return "released";
 }
 
 async function resolveFounderEligibility(
   supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
   email: string,
-): Promise<boolean> {
-  const { data: waitlistHit } = await supabase
+): Promise<boolean | null> {
+  const { data: waitlistHit, error } = await supabase
     .from("waitlist")
     .select("founder, confirmed_at")
     .eq("email", email)
     .maybeSingle();
+  if (error) {
+    console.error("[profile] founder eligibility read failed", { code: error.code, message: error.message });
+    return null;
+  }
 
   return (
     waitlistHit?.founder === true && waitlistHit.confirmed_at != null

@@ -170,3 +170,68 @@ function escapeHtml(value: string) {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 }
+
+/* A signed-in person could not get into the studio. Sent to the founder so
+   a stuck account is fixed the same day: Vercel keeps about an hour of logs,
+   and every stuck sign-up is a customer lost. Never throws.
+
+   At most one email per person per day for a problem with their account,
+   and one per hour in all when the database or Clerk is unreachable (an
+   outage would otherwise send one per visitor). Counted per server
+   instance, and only once Resend has accepted the email, so a failed send
+   is tried again on the next visit. */
+const sentAccountAlerts = new Map<string, number>();
+
+export async function sendAccountAlert(input: {
+  clerkUserId: string | null;
+  email: string | null;
+  reason: string;
+  detail: string | null;
+}): Promise<void> {
+  try {
+    const resend = getResend();
+    const from = fromAddress();
+    if (!resend || !from) {
+      console.error("account alert not sent (Resend not configured)", input.reason, input.clerkUserId);
+      return;
+    }
+    const now = new Date();
+    const databaseDown = input.reason === "unavailable" || input.reason === "database_unreachable";
+    const clerkDown = input.reason === "clerk_unavailable";
+    const outage = databaseDown || clerkDown;
+    const key = outage
+      ? `account-outage:${input.reason}:${now.toISOString().slice(0, 13)}`
+      : `account-setup:${input.clerkUserId ?? "unknown"}:${now.toISOString().slice(0, 10)}`;
+    // The key already carries the hour (outage) or the day (one person), so
+    // having sent it once is enough: one email per outage-hour, one per person-day.
+    if (sentAccountAlerts.has(key)) return;
+
+    const to = process.env.ACCOUNT_ALERT_EMAIL?.trim() || site.contactEmail;
+    const subject = databaseDown
+      ? `[${site.name}] Studio unreachable: the database is not answering`
+      : clerkDown
+        ? `[${site.name}] Studio unreachable: Clerk (sign-in) is not answering`
+        : `[${site.name}] A user could not open the studio (${input.reason})`;
+    const lines = [
+      databaseDown
+        ? "Signed-in users are seeing the \"couldn't open your studio\" screen because the database did not answer. Check the Supabase project (paused?) right away. The screen retries on its own."
+        : clerkDown
+          ? "Signed-in users are seeing the \"couldn't open your studio\" screen because Clerk did not answer. Check status.clerk.com. The screen retries on its own."
+          : "A signed-in user is stuck on the \"couldn't open your studio\" screen. Their account needs a manual fix.",
+      "",
+      `Reason: ${input.reason}`,
+      `Details: ${input.detail ?? "none"}`,
+      `First affected Clerk user id: ${input.clerkUserId ?? "unknown"}`,
+      `First affected email: ${input.email ?? "unknown"}`,
+      `Time (UTC): ${now.toISOString()}`,
+    ];
+    const { error } = await resend.emails.send({ from, to, subject, text: lines.join("\n") });
+    if (error) {
+      console.error("account alert email failed", error);
+      return;
+    }
+    sentAccountAlerts.set(key, now.getTime());
+  } catch (error) {
+    console.error("account alert email threw", error);
+  }
+}
