@@ -38,6 +38,58 @@ export function readingTime(post: Post): string {
 
 export const posts: Post[] = [
   {
+    /* KDP figures checked against kdp.amazon.com/help on 14 Dec 2026:
+       24-page minimum, 300 DPI, 0.125 in bleed, spine text from 79 pages,
+       max 4 blank pages in a row mid-book, coloring books "not generally
+       low-content", AI-generated images must be declared. */
+    slug: "how-to-make-a-coloring-book-for-kdp-with-ai",
+    title: "How to make a coloring book for Amazon KDP with AI",
+    description:
+      "Choose a theme, generate clean line art with AI, build a print-ready interior and cover, and publish a coloring book on Amazon KDP, step by step.",
+    date: "2026-12-14",
+    body: [
+      "A coloring book looks like the easiest thing to publish on Amazon KDP: no manuscript, no editing, just pictures. That is exactly why the category is crowded, and why so many AI-made coloring books go unnoticed. Drawing is no longer the hard part. Choosing the right theme, checking every page and getting the print files right is.",
+      "This guide walks through the whole process, from the idea to the paperback listing: what to decide before you generate anything, how to get clean line art from AI, how to build the interior and the cover to KDP's specifications, and what KDP asks you to declare. KDP updates its rules from time to time, so check each figure against its help pages before you publish.",
+      { heading: "Start with a theme and a reader, not with a prompt" },
+      "A theme on its own is not enough. 'Animals' competes with thousands of books. 'Ocean animals for ages 4 to 6, with big shapes and thick lines' describes a book a parent can picture, and a book you can keep consistent from the first page to the last.",
+      "Search Amazon for your theme and open the books that come up. Note their page counts, their prices and how detailed the drawings are. Then read the critical reviews. Coloring book buyers tend to complain about the same things: lines too thin, pictures repeated, drawings too busy for the age on the cover, ink showing through the page. Each complaint is a specification for your book.",
+      "Decide the age band now, because it changes everything else. Young children need simple scenes, thick outlines and large areas to fill. Adults usually want finer lines and more detail. A book that mixes both pleases nobody.",
+      { heading: "Decide the format before you draw" },
+      "Most coloring books on KDP are paperbacks at 8.5 x 11 inches, a trim size KDP offers with black ink on white paper. Choose it first, because every page has to be produced at that size.",
+      "Then plan the page count. KDP prints a paperback only from 24 pages, and it counts both sides of every sheet: one sheet is two pages. Many coloring books print each drawing on its own sheet with a blank back, so markers do not bleed through onto the next picture. That doubles the count: 12 drawings with blank backs already make 24 pages. KDP limits how many blank pages can follow each other in the middle of a book (four at most), and a single blank back stays well within that.",
+      "Plan more pictures than you need. Some will not survive your review.",
+      { heading: "Generate the line art with AI" },
+      "Write every page as a short scene before you draw anything: 'a turtle swimming past a coral reef', 'two dolphins jumping over a wave'. A list of scenes lets you check the variety, avoid near-duplicates and order the book from simple pages to busier ones.",
+      "If you use a general image tool, describe the style in the same words in every prompt: black and white line art, clean closed outlines, no shading, no gray, white background, no text. Keep the line thickness and the level of detail identical from page to page, or the book will look assembled from different sources.",
+      "Then check every page the way a buyer would, ideally on paper. Look for outlines that do not close, so colour would leak out; gray areas or shading that will print as dark patches; details too small for the age band; stray letters or symbols, which image models still produce; and anatomy errors such as extra legs or fingers. Redraw any page that fails. Twenty good pages make a better book than forty uneven ones.",
+      { heading: "Build a print-ready interior" },
+      "The interior is a single PDF with one page for each page of the book, at the trim size you chose. For an 8.5 x 11 book without bleed, every page is exactly 8.5 x 11 inches.",
+      "Keep the drawings away from the edges. If nothing touches the edge of the page, you do not need bleed. If a drawing runs off the page, KDP requires bleed on the whole interior: 0.125 inch added to the top, bottom and outside edge of every page, which turns an 8.5 x 11 page into 8.625 x 11.25 inches. For a coloring book, a white margin around each drawing is simpler, and easier to colour.",
+      "KDP asks for images of at least 300 DPI. At 8.5 x 11 inches, a full-page picture therefore needs at least 2,550 x 3,300 pixels. Many AI tools produce smaller images, so generate at a higher resolution or upscale before placing them, and check that the lines stay sharp.",
+      "Add a title page at the start and, if you like, a 'this book belongs to' page. Put the blank backs behind each drawing, then count the pages again: the total must be at least 24.",
+      { heading: "Make the cover" },
+      "A KDP paperback cover is one PDF holding the back cover, the spine and the front cover side by side, with 0.125 inch of bleed around it. Its exact width depends on the page count and the paper, because the spine gets wider with every sheet. KDP's cover calculator gives the exact size for your book: use it rather than guessing.",
+      "KDP only allows text on the spine from 79 pages. Most coloring books are thinner than that, so leave the spine plain.",
+      "On a search page full of similar books, the front cover does most of the selling. Show one of the best drawings from inside, coloured in, with a title that states the theme and the age band at a glance.",
+      { heading: "Publish on KDP" },
+      "Write the title, description and keywords with the words a buyer would type: the theme, the age band and 'coloring book'. Choose the categories that comparable books in your niche use.",
+      "KDP has separate rules for low-content books such as journals and logbooks, but its help pages list coloring books as not generally low-content. In most cases you publish one as a normal paperback, with the free ISBN KDP offers or your own. KDP also notes that activity books such as coloring books can take a few weeks to review, so do not plan a launch for the day after you submit.",
+      "KDP asks whether your book contains AI-generated content, and that includes images. Interior drawings and cover art made with AI must be declared, even if you edited them afterwards. Answer honestly: it is a requirement for every book that uses AI images.",
+      "Set the price with the printing cost in mind. A paperback royalty on Amazon is a percentage of the list price minus the printing cost, and the printing cost depends on the page count and the ink. The percentage itself depends on the marketplace and the price you set, so check what you keep at a few prices on KDP's pricing page before choosing one.",
+      "Before you make the book live, order a proof copy and colour a page or two with the pens your buyers will use. Thin lines, gray patches and bleed-through are much easier to spot on paper than on a screen.",
+      { heading: "Doing it in EbookStudio" },
+      "EbookStudio's coloring studio follows the same steps. You give it a theme, an age band and a line style. It plans every page as a scene you can edit before anything is drawn, then draws the pages as black-and-white outlines at 8.5 x 11 inches. You can redraw a page you do not like and add a blank page behind every picture. Once the book reaches 24 pages, the export includes the KDP interior PDF and a full cover PDF sized for your page count. The coloring studio is part of Pro.",
+      "It does not replace the parts that make a coloring book worth buying: a theme people are looking for, a careful page-by-page review and an honest listing.",
+      { heading: "A quick checklist" },
+      "Before you publish, check that the book has one theme and one age band, both stated on the cover; that every page has closed outlines, no shading and no stray text; that the drawings are at 300 DPI or more and stay away from the page edges; that the interior has at least 24 pages, blank backs included; that the cover PDF was built for your exact page count; that the AI content is declared; and that you have coloured in a proof copy by hand.",
+    ],
+    related: [
+      { label: "The AI coloring book generator", href: "/ebook-types/coloring-book" },
+      { label: "Pricing your first KDP ebook", href: "/blog/pricing-your-first-kdp-ebook" },
+      { label: "Pricing and credits", href: "/pricing" },
+    ],
+  },
+  {
     slug: "how-to-write-an-ebook-with-ai",
     title: "How to write an ebook with AI without it sounding like AI",
     description:
