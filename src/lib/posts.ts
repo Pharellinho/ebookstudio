@@ -38,6 +38,59 @@ export function readingTime(post: Post): string {
 
 export const posts: Post[] = [
   {
+    /* Checked on 15 Dec 2026 against kdp.amazon.com/help: Content
+       Guidelines G200672390 (AI-generated vs AI-assisted, disclosure on
+       publish and on republish), Kindle Content Quality G200952510,
+       Create a Book G202172740 (2 new titles per format per week, created
+       and submitted counted separately, reset Sunday 00:00 UTC; the old
+       "3 a day" rule is gone). Copyright: copyright.gov, Part 2 report
+       (29 Jan 2025) and registration guidance (16 Mar 2023). */
+    slug: "can-you-sell-ai-generated-books-on-amazon-kdp",
+    title: "Can you sell AI-generated books on Amazon KDP? What the rules say",
+    description:
+      "Yes, if you follow the rules. What KDP means by AI-generated and AI-assisted, how to declare it, the weekly title limit, what gets books removed and who owns the text.",
+    date: "2026-12-15",
+    body: [
+      "Yes. Amazon KDP accepts books written or illustrated with AI, and many are on sale today. What it does not accept is being kept in the dark, or books that disappoint the people who buy them. Most of the AI books that get blocked or removed break one of those two rules, not a rule against AI.",
+      "This article goes through what KDP actually asks of you: the difference between AI-generated and AI-assisted content, when and how to declare it, the weekly limit on new titles, the content rules that catch AI books most often, and what copyright law says about who owns an AI-written text. KDP changes its rules from time to time, so check its help pages before you publish. This is a practical guide, not legal advice.",
+      { heading: "The short answer: allowed, if you declare it" },
+      "KDP's content guidelines have a section on artificial intelligence. It does not ban AI content. It asks you to tell KDP when a book contains AI-generated text, images or translations, and it leaves you responsible for making sure that content follows the same guidelines as any other book.",
+      "So the question to ask is not whether you may use AI, but how you used it, and whether the result is a book a reader would be glad to have paid for.",
+      { heading: "AI-generated or AI-assisted: which one is your book?" },
+      "KDP draws a line between two cases, and only one of them has to be declared.",
+      "AI-generated means an AI tool created the content itself: the text, the images or the translation. KDP is explicit that the content stays AI-generated even if you edited it heavily afterwards. Chapters drafted by an AI writer, a cover made with an image generator and interior illustrations from a prompt are all AI-generated.",
+      "AI-assisted means you created the content yourself and used AI to improve it: to edit, refine, correct or check it. Using AI to brainstorm ideas also counts as assisted, as long as you then wrote the text or made the images yourself. A manuscript you wrote and ran through an AI proofreader is AI-assisted. KDP does not ask you to declare AI-assisted content.",
+      "Many books mix both. If any part of the text, the cover or the interior art was created by an AI tool, treat the book as containing AI-generated content and declare it.",
+      { heading: "How and when to declare it" },
+      "KDP asks you to declare AI-generated content when you publish a new book, and again when you edit and republish an existing one.",
+      "Answer it honestly, for the text and for the images separately. Two common mistakes are to forget the cover, which counts even when the text is entirely yours, and to think that rewriting an AI draft turns it into your own work in KDP's sense. It does not: by KDP's definition, an AI draft you rewrote is still AI-generated.",
+      "Declaring AI content is not a penalty. It is a condition of selling with AI, and it costs you nothing to meet.",
+      { heading: "The weekly limit on new titles" },
+      "KDP limits how many new titles an account can start each week. Its help pages set two limits. You can create up to two new titles per format each week, and you can submit up to two new titles per format for publication each week. Each format counts on its own: eBook, paperback and hardcover. Both limits reset every Sunday at midnight UTC. Updates to books you have already submitted do not count.",
+      "In practice, publishing one book as an eBook and a paperback the same week uses one slot in each format. The older rule of three titles a day that you may still read about online no longer applies.",
+      "The limit closes the door on the strategy many AI publishers tried first: flooding the store with dozens of near-identical books in the hope that a few would sell. With two new titles per format a week, each book has to be worth its slot.",
+      { heading: "What gets AI books blocked or removed" },
+      "The rules that catch AI books are the general content rules that apply to every book. Three of them matter most.",
+      "Misleading metadata. The title, cover and description must not misrepresent the book. A cover that promises a complete guide for a 15-page booklet, or a description that claims expertise the book does not have, is a common reason for removal.",
+      "Disappointing content. KDP's guide to content quality lists what it considers disappointing to customers, and several items describe careless AI books well: content that is not significantly different from another book, text reused heavily within a book or across several books, books too short for what they promise, poor translations, books that are mostly promotion, and books that send the reader elsewhere for the real content.",
+      "Infringing content. You are responsible for making sure your book does not infringe copyright, trademarks or other rights. KDP also refuses copyrighted content that is freely available on the web unless the copyright owner provides it. AI tools can reproduce brand names, characters or passages they were trained on, so check names and anything that sounds familiar.",
+      "When a book breaks these rules, KDP can refuse it or remove it. Its terms also allow Amazon to suspend or close an account, and an account closed for breaking the guidelines can lose royalties that have not been paid yet. One careless book can cost more than its own sales.",
+      { heading: "Who owns an AI-written book?" },
+      "Publishing on KDP and owning the copyright are separate questions. In the United States, the Copyright Office has said that copyright protects human authorship. Material generated by AI from prompts alone is not protected. What a person adds is: your own writing, your substantial changes to the AI text, and the way you select and arrange the material. Its January 2025 report on copyrightability confirmed that position, and the courts have upheld the requirement of a human author. Other countries apply their own rules.",
+      "This has a practical consequence. The more of the book that is yours, the more of it you can protect, and the harder it is for someone to copy it freely. Your experience, your examples, your structure and your rewrites are not only what make the book worth buying. They are also the parts that are legally yours.",
+      { heading: "Using EbookStudio with KDP" },
+      "EbookStudio writes the chapters and can create the cover and the illustrations, so a book made with it contains AI-generated content in KDP's sense, even after you edit it. Declare it when you publish. EbookStudio does not publish to KDP for you: you export the files and upload them yourself, so the declaration is your answer to give.",
+      "The weekly limit and the quality rules point the same way as good publishing practice. Spend your time on one book at a time: an outline you would defend, chapters you have read and corrected, your own examples added, and a title and description that say exactly what the reader gets. That is also what turns an AI draft into a book that keeps selling, rather than one that is removed after the first complaints.",
+      { heading: "A quick checklist" },
+      "Before you click Publish, check that you have declared every part created by AI, cover and images included; that you have read the whole book and fixed what is wrong, repeated or thin; that the book is clearly different from what is already on sale; that the title, cover and description promise only what the book delivers; that no brand, character or passage belongs to someone else; and that the book carries enough of your own work to be yours.",
+    ],
+    related: [
+      { label: "How to write an ebook with AI without it sounding like AI", href: "/blog/how-to-write-an-ebook-with-ai" },
+      { label: "How to make a coloring book for Amazon KDP with AI", href: "/blog/how-to-make-a-coloring-book-for-kdp-with-ai" },
+      { label: "The seven ebook formats", href: "/ebook-types" },
+    ],
+  },
+  {
     /* KDP figures checked against kdp.amazon.com/help on 14 Dec 2026:
        24-page minimum, 300 DPI, 0.125 in bleed, spine text from 79 pages,
        max 4 blank pages in a row mid-book, coloring books "not generally
