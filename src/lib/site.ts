@@ -33,6 +33,9 @@ function resolveSiteUrl() {
 
 export const site = {
   name: "EbookStudio",
+  /** Other names people type for the brand. Sent to Google as alternateName,
+      so it can tell this site apart from other "ebook studio" products. */
+  alternateNames: ["EbookStudio AI", "ebookstudioai"],
   domain,
   url: resolveSiteUrl(),
   /** The public slogan, as validated by Pharell. One slogan site-wide. */

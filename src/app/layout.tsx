@@ -76,6 +76,7 @@ const structuredData = {
     {
       "@type": "Organization",
       name: site.name,
+      alternateName: site.alternateNames,
       url: site.url,
       logo: `${site.url}/apple-icon`,
       description: DEFAULT_DESCRIPTION,
@@ -85,6 +86,7 @@ const structuredData = {
       // No SearchAction: the site has no search page for it to point to.
       "@type": "WebSite",
       name: site.name,
+      alternateName: site.alternateNames,
       url: site.url,
       description: DEFAULT_DESCRIPTION,
       publisher: { "@type": "Organization", name: site.name },
