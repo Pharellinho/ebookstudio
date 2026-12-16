@@ -8,8 +8,11 @@ import {
   MAX_OUTLINE_CHAPTERS,
   type BookOutline,
 } from "@/lib/generation/prompts";
+import { cleanModelText } from "@/lib/generation/clean";
 import { GENERATION_MODEL, getOpenAI, sampling, logUsage } from "@/lib/generation/openai";
+import { withReaderRules } from "@/lib/generation/reader-rules";
 import { maxChaptersForFormat, subtitleFor } from "@/lib/outline";
+import { describePlaceholders, findPlaceholders, type PlaceholderProblem } from "@/lib/sectors/shared/checks";
 
 function extractJsonObject(raw: string): unknown {
   const trimmed = raw.trim();
@@ -42,7 +45,7 @@ export async function generateOutline(input: {
     ...sampling(input.model ?? GENERATION_MODEL, 0.7),
     response_format: { type: "json_object" },
     messages: [
-      { role: "system", content: outlineSystemPrompt(format) },
+      { role: "system", content: withReaderRules(outlineSystemPrompt(format), format.slug) },
       { role: "user", content: outlineUserPrompt(input.idea, format) + avoidBlock },
     ],
   });
@@ -160,7 +163,7 @@ export async function generateVerifiedOutline(input: {
    route's time limit and be lost after it was paid for. */
 const CHAPTER_MAX_TOKENS = 12_000;
 
-export async function* streamChapter(input: {
+export type ChapterInput = {
   idea: string;
   formatSlug: string;
   bookTitle: string;
@@ -173,7 +176,11 @@ export async function* streamChapter(input: {
   authorNote?: string;
   /** Aborting it stops the OpenAI stream mid-chapter instead of paying for the rest. */
   signal?: AbortSignal;
-}): AsyncGenerator<string> {
+  /** Our own instruction for a second draft (writeCheckedChapter), added to the rules. */
+  repair?: string;
+};
+
+export async function* streamChapter(input: ChapterInput): AsyncGenerator<string> {
   const format = getFormat(input.formatSlug);
   if (!format) throw new Error("Unknown format");
 
@@ -186,7 +193,10 @@ export async function* streamChapter(input: {
     stream: true,
     stream_options: { include_usage: true },
     messages: [
-      { role: "system", content: chapterSystemPrompt(format) },
+      {
+        role: "system",
+        content: [withReaderRules(chapterSystemPrompt(format), format.slug), input.repair].filter(Boolean).join("\n\n"),
+      },
       {
         role: "user",
         content: chapterUserPrompt({
@@ -216,4 +226,73 @@ export async function* streamChapter(input: {
     /* The last chunk carries the usage and no text. */
     if (chunk.usage) logUsage("chapter", GENERATION_MODEL, chunk.usage);
   }
+}
+
+/* The second draft's instruction (correctif-trous-a-remplir.md, section 2),
+   with what the first draft got wrong. */
+function repairNote(problems: PlaceholderProblem[]): string {
+  return `Rewrite the chapter without placeholders and without addressing the author. The previous draft contained: ${describePlaceholders(problems, 8)}.`;
+}
+
+export type CheckedChapter = {
+  /** The chapter, cleaned (cleanModelText), ready to save. */
+  body: string;
+  /** What the shared check still finds in it: the studio marks such a chapter. */
+  problems: PlaceholderProblem[];
+  /** True when the second draft was kept. */
+  rewritten: boolean;
+  /** False when the signal stopped the first draft midway: `body` is then half a chapter. */
+  complete: boolean;
+};
+
+/**
+ * A chapter written and checked (src/lib/sectors/shared/checks.ts). A draft
+ * with fields to fill in, or words to the author, is written once more
+ * with a short instruction, and the draft with fewer problems is kept; one
+ * that still has some is saved all the same and marked in the studio,
+ * never retried again. Nothing is charged here: credits are taken when the
+ * book or the regeneration is bought, whatever happens below.
+ *
+ * `onDelta` sees the text as it arrives and `onRetry` when the second
+ * draft starts. After an abort the caller checks the signal, as before.
+ */
+export async function writeCheckedChapter(
+  input: ChapterInput,
+  options: { subject: string; onDelta?: (chunk: string) => void; onRetry?: () => void } = { subject: "" },
+): Promise<CheckedChapter> {
+  const write = async (repair?: string) => {
+    let raw = "";
+    for await (const chunk of streamChapter({ ...input, repair })) {
+      raw += chunk;
+      options.onDelta?.(chunk);
+    }
+    return cleanModelText(raw);
+  };
+
+  const first = await write();
+  if (input.signal?.aborted) return { body: first, problems: [], rewritten: false, complete: false };
+  const problems = findPlaceholders(first, { subject: options.subject });
+  if (problems.length === 0 || !first.trim()) return { body: first, problems, rewritten: false, complete: true };
+
+  console.warn(`[check] chapter "${input.chapterTitle}": ${describePlaceholders(problems)}; writing it once more`);
+  options.onRetry?.();
+  let second = "";
+  try {
+    second = await write(repairNote(problems));
+  } catch (error) {
+    // The first draft is still a chapter: keep it, marked, rather than lose it.
+    if (!input.signal?.aborted) console.error(`[check] chapter "${input.chapterTitle}": second draft failed`, error);
+  }
+  /* Stopped midway, or nothing: the first draft is whole, and kept. */
+  if (input.signal?.aborted || !second.trim()) return { body: first, problems, rewritten: false, complete: true };
+
+  const after = findPlaceholders(second, { subject: options.subject });
+  const kept =
+    after.length < problems.length
+      ? { body: second, problems: after, rewritten: true, complete: true }
+      : { body: first, problems, rewritten: false, complete: true };
+  if (kept.problems.length > 0) {
+    console.warn(`[check] chapter "${input.chapterTitle}" still has ${describePlaceholders(kept.problems)}: marked in the studio`);
+  }
+  return kept;
 }
