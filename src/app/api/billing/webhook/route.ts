@@ -42,7 +42,12 @@ function isPrintCheckout(session: Stripe.Checkout.Session): boolean {
  * claim makes a second delivery of the event harmless.
  */
 async function settlePrintCheckout(session: Stripe.Checkout.Session): Promise<void> {
-  const orderId = await settlePaidCheckout(session);
+  /* The event's payload is rendered in the webhook endpoint's API version,
+     which may predate collected_information.shipping_details: the address
+     would then be missing and the order refunded. Re-read through the SDK,
+     in its pinned version, as the polling path already does. */
+  const fresh = await getStripe().checkout.sessions.retrieve(session.id);
+  const orderId = await settlePaidCheckout(fresh);
   after(async () => {
     if (orderId) await submitPrintOrder(orderId);
     await sweepPrintOrders();

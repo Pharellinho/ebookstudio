@@ -62,9 +62,26 @@ function firstRow(data: unknown[] | null): PrintOrderRow | null {
   return data && data.length > 0 ? toRow(data[0]) : null;
 }
 
+/* The table does not exist yet: the code is deployed before migration 0019
+   (Postgres 42P01; PostgREST answers PGRST205 when it is missing from its
+   schema cache). */
+function missingTable(error: { code?: string | null }): boolean {
+  return error.code === "42P01" || error.code === "PGRST205";
+}
+
 async function findOne(column: string, value: string): Promise<PrintOrderRow | null> {
   const { data, error } = await orders().select("*").eq(column, value).maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) {
+    /* No table, no order. The Stripe webhook looks every refund and dispute
+       up here, subscriptions included: without this, deploying before the
+       migration would make every one of them fail and never take the
+       refunded credits back. */
+    if (missingTable(error)) {
+      console.error("print_orders is missing (migration 0019 not applied): treated as no order");
+      return null;
+    }
+    throw new Error(error.message);
+  }
   return data ? toRow(data) : null;
 }
 
@@ -165,8 +182,8 @@ export async function listOrdersForBook(bookId: string, userId: string, limit = 
 
 /** Shipped orders are polled for "delivered" this long; many carriers never report it (process.ts uses the same). */
 const SHIPPED_FOLLOW_MS = 45 * 24 * 60 * 60 * 1000;
-/** Printer statuses of a job that can still be canceled (nothing printed yet). */
-const CANCELABLE_AT_PRINTER = ["CREATED", "UNPAID", "PAYMENT_IN_PROGRESS", "PRODUCTION_DELAYED", "PRODUCTION_READY"];
+/** Printer statuses before production: a refunded order's job is followed while it may still become cancelable (process.ts). */
+const BEFORE_PRODUCTION_AT_PRINTER = ["CREATED", "UNPAID", "PAYMENT_IN_PROGRESS", "PRODUCTION_DELAYED", "PRODUCTION_READY"];
 
 /**
  * Orders of every author that may still need work, least recently checked
@@ -203,7 +220,7 @@ export async function listOrdersNeedingWork(limit = 25): Promise<PrintOrderRow[]
     pick()
       .eq("status", "refunded")
       .not("printer_order_id", "is", null)
-      .or(`printer_status.is.null,printer_status.in.(${CANCELABLE_AT_PRINTER.join(",")})`),
+      .or(`printer_status.is.null,printer_status.in.(${BEFORE_PRODUCTION_AT_PRINTER.join(",")})`),
   ]);
 
   const rows = new Map<string, PrintOrderRow>();
@@ -460,7 +477,9 @@ export async function applyPrinterSnapshot(
     const moves =
       target !== null && currentRank !== undefined && targetRank !== undefined && targetRank > currentRank;
 
-    if (currentRank !== undefined && !current.printer_order_id && snapshot.id) {
+    /* A refunded order adopts its job too: the sweep follows refunded rows
+       by job id until the job is canceled (or reported as printing). */
+    if ((currentRank !== undefined || current.status === "refunded") && !current.printer_order_id && snapshot.id) {
       update.printer_order_id = snapshot.id;
     }
 
@@ -528,7 +547,18 @@ export async function markRefunded(orderId: string, reason: string): Promise<Pri
  * cancel_failed). True only for the call that set it, so two racers send
  * one message.
  */
-export type NotifiedKey = "confirmed" | "shipped" | "refunded" | "printer_error" | "cancel_failed";
+export type NotifiedKey =
+  | "confirmed"
+  | "shipped"
+  | "refunded"
+  | "printer_error"
+  | "cancel_failed"
+  | "printer_stuck"
+  | "duplicate_job"
+  | "print_switched_off"
+  | "printer_unreachable"
+  | "shipping_over_cost"
+  | "thin_margin";
 
 export async function markNotified(orderId: string, key: NotifiedKey): Promise<boolean> {
   for (let attempt = 0; attempt < CAS_RETRIES; attempt++) {

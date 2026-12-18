@@ -5,7 +5,7 @@ import { getStripe, Stripe } from "@/lib/billing/stripe";
 import { ensureStripeCustomer, readBilling } from "@/lib/billing/subscription";
 import { COLORING_PRODUCT, printCountry, type PrintSpeed } from "@/lib/print/catalog";
 import { attachCheckoutSession, createPendingOrder } from "@/lib/print/orders";
-import { printAvailable, printEligibility, quotePrintShipping } from "@/lib/print/process";
+import { printAvailable, printEligibility, printerLoginWorks, quotePrintShipping } from "@/lib/print/process";
 import type { PrintOrderRow } from "@/lib/print/types";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { originAllowed } from "@/lib/request-origin";
@@ -157,6 +157,13 @@ export async function POST(request: Request, { params }: Params) {
 
   const rate = await checkRateLimit(`print:checkout:${profile.id}`, { limit: CHECKOUT_LIMIT, windowMs: CHECKOUT_WINDOW_MS });
   if (!rate.ok) return NextResponse.json({ error: "rate_limited" }, { status: 429 });
+
+  /* The quote needs no login at the printer; everything after payment does.
+     Checked here, before any money moves, so wrong or expired Lulu keys
+     switch printing off instead of taking payments that cannot print. */
+  if (!(await printerLoginWorks(eligibility.pageCount))) {
+    return NextResponse.json({ error: "print_unavailable" }, { status: 503 });
+  }
 
   /* The price, from the printer, now. */
   let quote: Awaited<ReturnType<typeof quotePrintShipping>>;

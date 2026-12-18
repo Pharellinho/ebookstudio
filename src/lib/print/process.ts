@@ -21,6 +21,7 @@ import {
 import {
   LuluError,
   luluCancelPrintJob,
+  luluApiBase,
   luluConfigured,
   luluCoverDimensions,
   luluCreatePrintJob,
@@ -100,11 +101,65 @@ const PRINTER_DEAD = new Set(["REJECTED", "CANCELED"]);
  * it needs a person (Lulu may reprint), so it alerts instead of refunding.
  */
 const PRINTER_NOT_LIVE = new Set(["REJECTED", "CANCELED", "ERROR"]);
-/** Statuses in which Lulu still lets us cancel a job (nothing printed yet). */
-const PRINTER_CANCELABLE = new Set(["CREATED", "UNPAID", "PAYMENT_IN_PROGRESS", "PRODUCTION_DELAYED", "PRODUCTION_READY"]);
+/**
+ * Statuses in which Lulu accepts a cancel (its documented transitions to
+ * CANCELED). PAYMENT_IN_PROGRESS and PRODUCTION_READY are refused with a 400.
+ */
+const PRINTER_CANCELABLE = new Set(["CREATED", "UNPAID", "PRODUCTION_DELAYED"]);
+/**
+ * Lulu is charging our account: it leaves this status for UNPAID (charge
+ * failed) or PRODUCTION_DELAYED, both cancelable again. A cancel waits for it.
+ */
+const PRINTER_PAYING = "PAYMENT_IN_PROGRESS";
+/** Every status before production: polled while an order needs them, and watched for a stuck job. */
+const PRINTER_BEFORE_PRODUCTION = new Set([...PRINTER_CANCELABLE, PRINTER_PAYING, "PRODUCTION_READY"]);
+/** A job still in one of those statuses this long after submission is reported (Lulu's own hold is 2 h). */
+const PRINTER_STUCK_AFTER_MS = 12 * 60 * 60 * 1000;
+/** Every job is UNPAID for minutes while Lulu charges our account; this long means the charge failed. */
+const PRINTER_UNPAID_AFTER_MS = 2 * 60 * 60 * 1000;
+
+const LULU_PRODUCTION_BASE = "https://api.lulu.com";
+let modeMismatchLogged = false;
+
+/**
+ * Real money must go to the real printer, and test money to the sandbox.
+ * A live Stripe key with Lulu's sandbox (LULU_API_BASE left unset) would
+ * take an author's money for a book that is never printed, with no refund
+ * and no alert; the reverse would print real books for test payments.
+ * Either mismatch keeps printing off.
+ */
+function printModesMatch(): boolean {
+  const stripeLive = process.env.STRIPE_SECRET_KEY?.trim().startsWith("sk_live_") ?? false;
+  const luluLive = luluApiBase() === LULU_PRODUCTION_BASE;
+  if (stripeLive === luluLive) return true;
+  if (!modeMismatchLogged) {
+    modeMismatchLogged = true;
+    console.error(
+      `print: printing is off because Stripe is in ${stripeLive ? "live" : "test"} mode and Lulu points at ${luluApiBase()}. ` +
+        `Set LULU_API_BASE=${stripeLive ? LULU_PRODUCTION_BASE : "https://api.sandbox.lulu.com"} with the matching Lulu keys.`,
+    );
+  }
+  return false;
+}
 
 export function printAvailable(): boolean {
-  return luluConfigured() && stripeConfigured();
+  return luluConfigured() && stripeConfigured() && printModesMatch();
+}
+
+/**
+ * Whether the printer accepts our keys and knows the product, asked the way
+ * the submission will (cover dimensions need a login; the shipping quote
+ * does not). False on any failure, logged: the checkout then refuses to
+ * take money it could not turn into a book.
+ */
+export async function printerLoginWorks(pageCount: number): Promise<boolean> {
+  try {
+    await luluCoverDimensions({ product: COLORING_PRODUCT, pageCount });
+    return true;
+  } catch (error) {
+    console.error("print: the printer refused or did not answer before checkout", failureCode(error));
+    return false;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -348,6 +403,16 @@ async function shippingLevelFor(order: PrintOrderRow, address: PrintAddress): Pr
   if (level !== paid) console.warn("print submit: paid level not offered at this address", order.id, paid, "→", level);
   if (Math.round(chosen.costExclTax * 100) > order.shipping_amount) {
     console.warn("print submit: shipping costs more than the author paid", order.id, chosen.costExclTax, order.shipping_amount / 100);
+    /* We absorb it and the book goes out, but a person should know: a
+       remote address (Canary Islands, Alaska, a territory) can cost more
+       than the whole margin. */
+    const alert = await markNotified(order.id, "shipping_over_cost").catch(() => false);
+    if (alert) {
+      await alertFounder(order.id, order.book_title, "Shipping costs more than the author paid", [
+        `Lulu charges ${chosen.costExclTax.toFixed(2)} ${chosen.currency} before tax for ${level} to ${address.country}${address.state ? ` (${address.state})` : ""}; the author paid ${formatMoney(order.shipping_amount, order.currency)} for ${paid}.`,
+        "The book is sent anyway and the difference comes out of the margin. If this repeats for a region, its price needs a look.",
+      ]);
+    }
   }
   return level;
 }
@@ -446,6 +511,13 @@ function refundReasonFor(error: unknown): string {
  * refunds the order. Never throws: it runs inside after().
  */
 export async function submitPrintOrder(orderId: string): Promise<void> {
+  /* Printing switched off, or Stripe and Lulu not in the same mode: the
+     order stays paid, untouched, and the sweep reports it to a person
+     (reportOrdersLeftOpen). Never sent to a sandbox for real money. */
+  if (!printAvailable()) {
+    console.error("print submit: printing is unavailable, order left paid", orderId);
+    return;
+  }
   let claimed: PrintOrderRow | null;
   try {
     claimed = await claimOrderForSubmission(orderId);
@@ -482,10 +554,11 @@ export async function submitPrintOrder(orderId: string): Promise<void> {
     } catch (lookupError) {
       // Unknown: never refund (or cancel) on a guess. The sweep asks again.
       console.error("print submit: could not look for a live job before refunding", orderId, failureCode(lookupError));
+      await alertPrinterUnreachable(row, lookupError);
       return;
     }
     if (live) {
-      await handlePrinterSnapshot(live).catch((handleError) =>
+      await handlePrinterSnapshot(live, { fresh: true }).catch((handleError) =>
         console.error("print submit: could not adopt the live job", orderId, live?.id, failureCode(handleError)),
       );
       await confirmOrder(orderId);
@@ -541,6 +614,26 @@ async function confirmOrder(orderId: string): Promise<void> {
   }
 }
 
+/**
+ * A paid order out of attempts whose refund waits on a printer that cannot
+ * be asked (wrong Lulu keys, Lulu down): nothing is refunded on a guess, so
+ * without this the author would wait with no book and no money back, and
+ * nobody would know. Told once per order. Never throws.
+ */
+async function alertPrinterUnreachable(order: PrintOrderRow, error: unknown): Promise<void> {
+  if (!(await markNotified(order.id, "printer_unreachable").catch(() => false))) return;
+  /* A refused login (wrong or revoked keys), not a Lulu outage: an outage
+     at the token endpoint also reads "lulu_auth_5xx", but is retryable. */
+  const login = error instanceof LuluError && !error.retryable && (error.status === 400 || error.status === 401 || error.status === 403);
+  await alertFounder(order.id, order.book_title, "A paid order is stuck: the printer cannot be reached", [
+    `Lulu answered: ${failureCode(error)}`,
+    login
+      ? "Lulu refused our login: check LULU_CLIENT_KEY, LULU_CLIENT_SECRET and LULU_API_BASE on Vercel (Production), then redeploy."
+      : "Lulu did not answer. Check status.lulu.com.",
+    "Nothing was refunded yet. Once Lulu answers again, the next sweep refunds the author (or picks up the job if it exists). If it stays stuck, refund the author in Stripe.",
+  ]);
+}
+
 /** Tells the founder about an order that needs a person. Never throws. */
 async function alertFounder(orderId: string, title: string, problem: string, details: (string | null)[]): Promise<void> {
   console.error("print order needs attention", orderId, problem);
@@ -565,7 +658,7 @@ export async function cancelPrinterJobOf(orderId: string): Promise<void> {
     if (!order || order.status !== "refunded") return;
     const jobId = order.printer_order_id ?? (await luluFindJobByExternalId(order.id))?.id ?? null;
     if (!jobId) return;
-    await handlePrinterSnapshot(await luluGetPrintJob(jobId));
+    await handlePrinterSnapshot(await luluGetPrintJob(jobId), { fresh: true });
   } catch (error) {
     console.error("print cancel after refund failed", orderId, failureCode(error));
   }
@@ -576,6 +669,39 @@ export async function cancelPrinterJobOf(orderId: string): Promise<void> {
  * allows it. Once it is printing it can no longer be stopped: the book will
  * ship although the money was returned, so the founder is told once.
  */
+/** Lulu's bill above this share of what the author paid leaves too little for Stripe's fee and us. */
+const PRINTER_COST_ALERT_SHARE = 0.8;
+
+/**
+ * Compares Lulu's bill for a job (print, shipping and the tax Lulu adds,
+ * known from UNPAID on) with what the author paid, and tells the founder
+ * once when it eats nearly all of it: a remote address, a production price
+ * above the sandbox's. Nothing is stopped: the author paid and gets the
+ * book. Never throws.
+ */
+async function checkPrinterCost(order: PrintOrderRow, snapshot: LuluJobSnapshot): Promise<void> {
+  const cost = snapshot.totalCostInclTax;
+  if (cost === null || !snapshot.currency) return;
+  if (snapshot.currency.toLowerCase() !== order.currency) {
+    /* Never compared across currencies; said in the logs so a Lulu account
+       billing in one currency does not silently switch the check off. */
+    console.warn("print cost check skipped: Lulu bills in another currency", order.id, snapshot.currency, order.currency);
+    return;
+  }
+  const paid = order.total_amount ?? order.book_amount + order.shipping_amount;
+  if (paid <= 0 || Math.round(cost * 100) <= paid * PRINTER_COST_ALERT_SHARE) return;
+  try {
+    if (!(await markNotified(order.id, "thin_margin"))) return;
+  } catch (error) {
+    console.error("print cost check: could not mark the alert", order.id, failureCode(error));
+    return;
+  }
+  await alertFounder(order.id, order.book_title, "An order costs nearly what the author paid", [
+    `Lulu bills ${formatMoney(Math.round(cost * 100), order.currency)} (tax included) for printer job ${snapshot.id}; the author paid ${formatMoney(paid, order.currency)}.`,
+    `Shipping to ${order.shipping_address?.country ?? order.shipping_country}${order.shipping_address?.state ? ` (${order.shipping_address.state})` : ""}, ${order.page_count} pages. The book still ships. If this repeats, the prices in catalog.ts need a look.`,
+  ]);
+}
+
 async function settleRefundedJob(order: PrintOrderRow, snapshot: LuluJobSnapshot): Promise<void> {
   const status = snapshot.status;
   if (PRINTER_NOT_LIVE.has(status) || status === "SHIPPED" || status === "DELIVERED") {
@@ -588,6 +714,9 @@ async function settleRefundedJob(order: PrintOrderRow, snapshot: LuluJobSnapshot
     }
     return;
   }
+  /* Lulu is charging our account and refuses a cancel for now; the job is
+     cancelable again in a few minutes, and the sweep keeps asking. */
+  if (status === PRINTER_PAYING) return;
   if (PRINTER_CANCELABLE.has(status)) {
     let canceled: boolean;
     try {
@@ -667,6 +796,12 @@ export async function refundPrintOrder(orderId: string, reason: string): Promise
       const jobId = order.printer_order_id ?? (await luluFindJobByExternalId(order.id))?.id ?? null;
       if (jobId) {
         const job = await luluGetPrintJob(jobId).catch(() => null);
+        /* Lulu refuses a cancel while it charges our account: held without
+           an alert, the sweep tries again in 10 minutes. */
+        if (job?.status === PRINTER_PAYING) {
+          console.error("print refund held: the printer is charging for the job, retried later", orderId, jobId, reason);
+          return;
+        }
         if (!job || !PRINTER_DEAD.has(job.status)) {
           const canceled = await luluCancelPrintJob(jobId);
           if (!canceled) {
@@ -726,14 +861,37 @@ export async function refundPrintOrder(orderId: string, reason: string): Promise
  * canceled. Database errors are thrown (the Lulu webhook answers 500 and
  * is delivered again); refunds and emails never throw.
  */
-export async function handlePrinterSnapshot(snapshot: LuluJobSnapshot): Promise<void> {
+export async function handlePrinterSnapshot(
+  snapshot: LuluJobSnapshot,
+  /** True when the snapshot was just read from Lulu (a poll), false for a webhook. */
+  options: { fresh?: boolean } = {},
+): Promise<void> {
   let order = await findOrderByPrinterJob(snapshot.id);
   if (!order && snapshot.externalId && UUID.test(snapshot.externalId)) {
     order = await getOrder(snapshot.externalId);
     /* Ours by external id, but the order already has another job: a
-       duplicate made by a retry. Never adopted; logged for a human. */
+       duplicate made by a retry. Never adopted. Canceled while Lulu still
+       allows it (nothing printed yet), so the book is not printed and
+       billed twice; otherwise a person is told once. */
     if (order?.printer_order_id && order.printer_order_id !== snapshot.id) {
       console.error("printer job for an order that has another job", order.id, snapshot.id, snapshot.status);
+      if (PRINTER_NOT_LIVE.has(snapshot.status)) return;
+      /* Being charged: cancelable again at its next status, which Lulu reports too. */
+      if (snapshot.status === PRINTER_PAYING) return;
+      let canceled = false;
+      if (PRINTER_CANCELABLE.has(snapshot.status)) {
+        try {
+          canceled = await luluCancelPrintJob(snapshot.id);
+        } catch (error) {
+          console.error("print duplicate job: cancel failed", order.id, snapshot.id, failureCode(error));
+        }
+      }
+      if (!canceled && (await markNotified(order.id, "duplicate_job"))) {
+        await alertFounder(order.id, order.book_title, "The printer has a second job for this order", [
+          `Printer job ${snapshot.id} (${snapshot.status}) duplicates job ${order.printer_order_id}, and it could not be canceled automatically.`,
+          "Cancel it in the Lulu dashboard if it has not printed yet, so the book is not printed and billed twice.",
+        ]);
+      }
       return;
     }
   }
@@ -769,6 +927,35 @@ export async function handlePrinterSnapshot(snapshot: LuluJobSnapshot): Promise<
     return;
   }
 
+  await checkPrinterCost(updated, snapshot);
+
+  /* Paid by the author but not moving at the printer. Every job passes
+     through UNPAID for a few minutes while Lulu charges our Lulu account;
+     still UNPAID after two hours means that charge failed (missing or
+     declined card), and the job would wait forever. Any other
+     pre-production status after 12 hours is reported too. Judged only on a
+     status just read from Lulu (a poll), never on a webhook, which may be a
+     late redelivery of a step the job has already left. No automatic
+     refund: the fix is usually on the Lulu account, and the book then
+     prints. */
+  const submittedAt = updated.submitted_at ? Date.parse(updated.submitted_at) : NaN;
+  const waitedMs = Number.isNaN(submittedAt) ? 0 : Date.now() - submittedAt;
+  const stuck =
+    options.fresh === true &&
+    updated.status === "submitted" &&
+    PRINTER_BEFORE_PRODUCTION.has(snapshot.status) &&
+    waitedMs > (snapshot.status === "UNPAID" ? PRINTER_UNPAID_AFTER_MS : PRINTER_STUCK_AFTER_MS);
+  if (stuck) {
+    if (await markNotified(updated.id, "printer_stuck")) {
+      await alertFounder(updated.id, updated.book_title, "The order is not moving at the printer", [
+        `Printer job ${snapshot.id} is still ${snapshot.status}${snapshot.statusMessage ? `: ${snapshot.statusMessage}` : "."}`,
+        snapshot.status === "UNPAID"
+          ? "UNPAID: Lulu could not charge the Lulu account. Check the payment method in the Lulu dashboard; the job then goes to print."
+          : "Check the job in the Lulu dashboard. If it cannot go ahead, refund the author in Stripe (the printer job is then canceled automatically).",
+      ]);
+    }
+  }
+
   if (updated.status === "shipped" && updated.contact_email) {
     try {
       if (await markNotified(updated.id, "shipped")) {
@@ -801,7 +988,7 @@ function olderThan(iso: string | null, ms: number, now: number): boolean {
 async function pollPrinter(order: PrintOrderRow): Promise<void> {
   try {
     const snapshot = await luluGetPrintJob(order.printer_order_id!);
-    await handlePrinterSnapshot(snapshot);
+    await handlePrinterSnapshot(snapshot, { fresh: true });
   } catch (error) {
     console.error("print status poll failed", order.id, failureCode(error));
     await touchChecked(order.id).catch(() => undefined);
@@ -849,7 +1036,7 @@ export async function refreshOrders(orders: PrintOrderRow[]): Promise<{ toSubmit
         /* Refunded with a job the printer may still cancel: asked again so it
            can be. A job the printer closed (or is printing) is left alone. */
         if (!order.printer_order_id || polls >= POLLS_PER_REFRESH) break;
-        if (order.printer_status && !PRINTER_CANCELABLE.has(order.printer_status.toUpperCase())) break;
+        if (order.printer_status && !PRINTER_BEFORE_PRODUCTION.has(order.printer_status.toUpperCase())) break;
         if (!olderThan(order.checked_at, CHECK_EVERY_MS, now)) break;
         polls += 1;
         work.push(pollPrinter(order));
@@ -916,7 +1103,10 @@ const SUBMITS_PER_SWEEP = 3;
  */
 export async function sweepPrintOrders(options: { force?: boolean } = {}): Promise<void> {
   try {
-    if (!printAvailable()) return;
+    if (!printAvailable()) {
+      await reportOrdersLeftOpen();
+      return;
+    }
     if (!options.force && !(await takeSweepLease())) return;
     const rows = await listOrdersNeedingWork(25);
     if (rows.length === 0) return;
@@ -924,6 +1114,32 @@ export async function sweepPrintOrders(options: { force?: boolean } = {}): Promi
     for (const id of toSubmit.slice(0, SUBMITS_PER_SWEEP)) await submitPrintOrder(id);
   } catch (error) {
     console.error("print sweep failed", failureCode(error));
+  }
+}
+
+/**
+ * Printing is switched off (Lulu keys removed, or a Stripe/Lulu mode
+ * mismatch) while authors have paid orders that have not reached the
+ * printer: nothing would ever submit or refund them. A person is told once
+ * per order, so they can switch printing back on or refund by hand.
+ * Silent when the print tables do not exist yet or Stripe is not set up.
+ */
+async function reportOrdersLeftOpen(): Promise<void> {
+  if (!stripeConfigured()) return;
+  let rows: PrintOrderRow[];
+  try {
+    rows = await listOrdersNeedingWork(25);
+  } catch {
+    return;
+  }
+  for (const order of rows) {
+    if (order.status !== "paid" && order.status !== "preparing" && order.status !== "failed") continue;
+    if (await markNotified(order.id, "print_switched_off")) {
+      await alertFounder(order.id, order.book_title, "Printing is switched off with a paid order open", [
+        `The order is ${order.status} and the author has paid, but printing is off (Lulu keys missing, or Stripe and Lulu are not both live or both test).`,
+        "Put the Lulu keys back so it goes to print, or refund the author in Stripe.",
+      ]);
+    }
   }
 }
 
@@ -972,10 +1188,11 @@ async function retryRefund(order: PrintOrderRow, now: number): Promise<void> {
     live = await liveJobOf(current.id);
   } catch (error) {
     console.error("print refund retry: could not look for a live job", current.id, failureCode(error));
+    await alertPrinterUnreachable(current, error);
     return;
   }
   if (live) {
-    await handlePrinterSnapshot(live).catch((error) =>
+    await handlePrinterSnapshot(live, { fresh: true }).catch((error) =>
       console.error("print refund retry: could not adopt the live job", current.id, failureCode(error)),
     );
     await confirmOrder(current.id);
