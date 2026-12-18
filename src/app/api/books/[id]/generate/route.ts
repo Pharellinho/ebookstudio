@@ -27,7 +27,6 @@ import {
   writingWanted,
   type BookRow,
 } from "@/lib/books";
-import { cleanModelText } from "@/lib/generation/clean";
 import {
   CONTINUE_HEADER,
   issueContinueToken,
@@ -36,7 +35,7 @@ import {
 } from "@/lib/generation/continue-token";
 import { openaiConfigured } from "@/lib/generation/openai";
 import type { BookOutline } from "@/lib/generation/prompts";
-import { generateVerifiedOutline, streamChapter } from "@/lib/generation/run";
+import { generateVerifiedOutline, writeCheckedChapter } from "@/lib/generation/run";
 import { maxChaptersForFormat } from "@/lib/outline";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { originAllowed } from "@/lib/request-origin";
@@ -597,27 +596,41 @@ async function runSlice(slice: Slice, io: SliceIO): Promise<void> {
         title: outlineChapter.title,
       });
 
-      let body = "";
-      for await (const chunk of streamChapter({
-        idea: book.idea,
-        formatSlug: book.format_slug,
-        /* The fixed outline title, never the editable book title: a
-           rename between calls must not steer a paid regeneration. */
-        bookTitle: outline.title,
-        chapterTitle: outlineChapter.title,
-        chapterSummary: outlineChapter.summary,
-        chapterIndex: index,
-        chapterTotal: chapters.length,
-        previousTitles,
-        signal: run.signal,
-      })) {
-        body += chunk;
-        io.send("chapter_delta", {
-          id: chapter.id,
-          position: chapter.position,
-          delta: chunk,
-        });
-      }
+      /* Written, then checked for fields to fill in and words to the
+         author: such a draft is written once more (the page starts the
+         chapter over), and one that still fails is saved and marked in
+         the studio. */
+      const written = await writeCheckedChapter(
+        {
+          idea: book.idea,
+          formatSlug: book.format_slug,
+          /* The fixed outline title, never the editable book title: a
+             rename between calls must not steer a paid regeneration. */
+          bookTitle: outline.title,
+          chapterTitle: outlineChapter.title,
+          chapterSummary: outlineChapter.summary,
+          chapterIndex: index,
+          chapterTotal: chapters.length,
+          previousTitles,
+          signal: run.signal,
+        },
+        {
+          subject: `${book.idea}\n${outline.title}`,
+          onDelta: (chunk) =>
+            io.send("chapter_delta", {
+              id: chapter.id,
+              position: chapter.position,
+              delta: chunk,
+            }),
+          onRetry: () =>
+            io.send("chapter_start", {
+              id: chapter.id,
+              position: chapter.position,
+              title: outlineChapter.title,
+            }),
+        },
+      );
+      const body = written.body;
 
       /* An abort closes the OpenAI stream quietly, so the loop above can
          end with half a chapter. That text is not finished work: the
@@ -625,10 +638,10 @@ async function runSlice(slice: Slice, io: SliceIO): Promise<void> {
          writes it again in full. */
       if (run.signal.aborted) break;
 
-      /* Model output only: the typographic tells of machine writing are
-         removed before the text is saved. The studio shows the cleaned
-         body through chapter_done, replacing what it streamed. */
-      body = cleanModelText(body);
+      /* Model output only: the typographic tells of machine writing were
+         removed (writeCheckedChapter) before the text is saved. The studio
+         shows the cleaned body through chapter_done, replacing what it
+         streamed. */
       // An empty answer is not a chapter; it must never be saved as one.
       if (!body.trim()) throw new Error("empty chapter from the model");
       /* Saved only while this run still holds the chapter: a Stop or a

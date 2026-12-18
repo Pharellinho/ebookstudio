@@ -38,6 +38,111 @@ export function readingTime(post: Post): string {
 
 export const posts: Post[] = [
   {
+    /* Checked on 15 Dec 2026 against kdp.amazon.com/help: Content
+       Guidelines G200672390 (AI-generated vs AI-assisted, disclosure on
+       publish and on republish), Kindle Content Quality G200952510,
+       Create a Book G202172740 (2 new titles per format per week, created
+       and submitted counted separately, reset Sunday 00:00 UTC; the old
+       "3 a day" rule is gone). Copyright: copyright.gov, Part 2 report
+       (29 Jan 2025) and registration guidance (16 Mar 2023). */
+    slug: "can-you-sell-ai-generated-books-on-amazon-kdp",
+    title: "Can you sell AI-generated books on Amazon KDP? What the rules say",
+    description:
+      "Yes, if you follow the rules. What KDP means by AI-generated and AI-assisted, how to declare it, the weekly title limit, what gets books removed and who owns the text.",
+    date: "2026-12-15",
+    body: [
+      "Yes. Amazon KDP accepts books written or illustrated with AI, and many are on sale today. What it does not accept is being kept in the dark, or books that disappoint the people who buy them. Most of the AI books that get blocked or removed break one of those two rules, not a rule against AI.",
+      "This article goes through what KDP actually asks of you: the difference between AI-generated and AI-assisted content, when and how to declare it, the weekly limit on new titles, the content rules that catch AI books most often, and what copyright law says about who owns an AI-written text. KDP changes its rules from time to time, so check its help pages before you publish. This is a practical guide, not legal advice.",
+      { heading: "The short answer: allowed, if you declare it" },
+      "KDP's content guidelines have a section on artificial intelligence. It does not ban AI content. It asks you to tell KDP when a book contains AI-generated text, images or translations, and it leaves you responsible for making sure that content follows the same guidelines as any other book.",
+      "So the question to ask is not whether you may use AI, but how you used it, and whether the result is a book a reader would be glad to have paid for.",
+      { heading: "AI-generated or AI-assisted: which one is your book?" },
+      "KDP draws a line between two cases, and only one of them has to be declared.",
+      "AI-generated means an AI tool created the content itself: the text, the images or the translation. KDP is explicit that the content stays AI-generated even if you edited it heavily afterwards. Chapters drafted by an AI writer, a cover made with an image generator and interior illustrations from a prompt are all AI-generated.",
+      "AI-assisted means you created the content yourself and used AI to improve it: to edit, refine, correct or check it. Using AI to brainstorm ideas also counts as assisted, as long as you then wrote the text or made the images yourself. A manuscript you wrote and ran through an AI proofreader is AI-assisted. KDP does not ask you to declare AI-assisted content.",
+      "Many books mix both. If any part of the text, the cover or the interior art was created by an AI tool, treat the book as containing AI-generated content and declare it.",
+      { heading: "How and when to declare it" },
+      "KDP asks you to declare AI-generated content when you publish a new book, and again when you edit and republish an existing one.",
+      "Answer it honestly, for the text and for the images separately. Two common mistakes are to forget the cover, which counts even when the text is entirely yours, and to think that rewriting an AI draft turns it into your own work in KDP's sense. It does not: by KDP's definition, an AI draft you rewrote is still AI-generated.",
+      "Declaring AI content is not a penalty. It is a condition of selling with AI, and it costs you nothing to meet.",
+      { heading: "The weekly limit on new titles" },
+      "KDP limits how many new titles an account can start each week. Its help pages set two limits. You can create up to two new titles per format each week, and you can submit up to two new titles per format for publication each week. Each format counts on its own: eBook, paperback and hardcover. Both limits reset every Sunday at midnight UTC. Updates to books you have already submitted do not count.",
+      "In practice, publishing one book as an eBook and a paperback the same week uses one slot in each format. The older rule of three titles a day that you may still read about online no longer applies.",
+      "The limit closes the door on the strategy many AI publishers tried first: flooding the store with dozens of near-identical books in the hope that a few would sell. With two new titles per format a week, each book has to be worth its slot.",
+      { heading: "What gets AI books blocked or removed" },
+      "The rules that catch AI books are the general content rules that apply to every book. Three of them matter most.",
+      "Misleading metadata. The title, cover and description must not misrepresent the book. A cover that promises a complete guide for a 15-page booklet, or a description that claims expertise the book does not have, is a common reason for removal.",
+      "Disappointing content. KDP's guide to content quality lists what it considers disappointing to customers, and several items describe careless AI books well: content that is not significantly different from another book, text reused heavily within a book or across several books, books too short for what they promise, poor translations, books that are mostly promotion, and books that send the reader elsewhere for the real content.",
+      "Infringing content. You are responsible for making sure your book does not infringe copyright, trademarks or other rights. KDP also refuses copyrighted content that is freely available on the web unless the copyright owner provides it. AI tools can reproduce brand names, characters or passages they were trained on, so check names and anything that sounds familiar.",
+      "When a book breaks these rules, KDP can refuse it or remove it. Its terms also allow Amazon to suspend or close an account, and an account closed for breaking the guidelines can lose royalties that have not been paid yet. One careless book can cost more than its own sales.",
+      { heading: "Who owns an AI-written book?" },
+      "Publishing on KDP and owning the copyright are separate questions. In the United States, the Copyright Office has said that copyright protects human authorship. Material generated by AI from prompts alone is not protected. What a person adds is: your own writing, your substantial changes to the AI text, and the way you select and arrange the material. Its January 2025 report on copyrightability confirmed that position, and the courts have upheld the requirement of a human author. Other countries apply their own rules.",
+      "This has a practical consequence. The more of the book that is yours, the more of it you can protect, and the harder it is for someone to copy it freely. Your experience, your examples, your structure and your rewrites are not only what make the book worth buying. They are also the parts that are legally yours.",
+      { heading: "Using EbookStudio with KDP" },
+      "EbookStudio writes the chapters and can create the cover and the illustrations, so a book made with it contains AI-generated content in KDP's sense, even after you edit it. Declare it when you publish. EbookStudio does not publish to KDP for you: you export the files and upload them yourself, so the declaration is your answer to give.",
+      "The weekly limit and the quality rules point the same way as good publishing practice. Spend your time on one book at a time: an outline you would defend, chapters you have read and corrected, your own examples added, and a title and description that say exactly what the reader gets. That is also what turns an AI draft into a book that keeps selling, rather than one that is removed after the first complaints.",
+      { heading: "A quick checklist" },
+      "Before you click Publish, check that you have declared every part created by AI, cover and images included; that you have read the whole book and fixed what is wrong, repeated or thin; that the book is clearly different from what is already on sale; that the title, cover and description promise only what the book delivers; that no brand, character or passage belongs to someone else; and that the book carries enough of your own work to be yours.",
+    ],
+    related: [
+      { label: "How to write an ebook with AI without it sounding like AI", href: "/blog/how-to-write-an-ebook-with-ai" },
+      { label: "How to make a coloring book for Amazon KDP with AI", href: "/blog/how-to-make-a-coloring-book-for-kdp-with-ai" },
+      { label: "The seven ebook formats", href: "/ebook-types" },
+    ],
+  },
+  {
+    /* KDP figures checked against kdp.amazon.com/help on 14 Dec 2026:
+       24-page minimum, 300 DPI, 0.125 in bleed, spine text from 79 pages,
+       max 4 blank pages in a row mid-book, coloring books "not generally
+       low-content", AI-generated images must be declared. */
+    slug: "how-to-make-a-coloring-book-for-kdp-with-ai",
+    title: "How to make a coloring book for Amazon KDP with AI",
+    description:
+      "Choose a theme, generate clean line art with AI, build a print-ready interior and cover, and publish a coloring book on Amazon KDP, step by step.",
+    date: "2026-12-14",
+    body: [
+      "A coloring book looks like the easiest thing to publish on Amazon KDP: no manuscript, no editing, just pictures. That is exactly why the category is crowded, and why so many AI-made coloring books go unnoticed. Drawing is no longer the hard part. Choosing the right theme, checking every page and getting the print files right is.",
+      "This guide walks through the whole process, from the idea to the paperback listing: what to decide before you generate anything, how to get clean line art from AI, how to build the interior and the cover to KDP's specifications, and what KDP asks you to declare. KDP updates its rules from time to time, so check each figure against its help pages before you publish.",
+      { heading: "Start with a theme and a reader, not with a prompt" },
+      "A theme on its own is not enough. 'Animals' competes with thousands of books. 'Ocean animals for ages 4 to 6, with big shapes and thick lines' describes a book a parent can picture, and a book you can keep consistent from the first page to the last.",
+      "Search Amazon for your theme and open the books that come up. Note their page counts, their prices and how detailed the drawings are. Then read the critical reviews. Coloring book buyers tend to complain about the same things: lines too thin, pictures repeated, drawings too busy for the age on the cover, ink showing through the page. Each complaint is a specification for your book.",
+      "Decide the age band now, because it changes everything else. Young children need simple scenes, thick outlines and large areas to fill. Adults usually want finer lines and more detail. A book that mixes both pleases nobody.",
+      { heading: "Decide the format before you draw" },
+      "Most coloring books on KDP are paperbacks at 8.5 x 11 inches, a trim size KDP offers with black ink on white paper. Choose it first, because every page has to be produced at that size.",
+      "Then plan the page count. KDP prints a paperback only from 24 pages, and it counts both sides of every sheet: one sheet is two pages. Many coloring books print each drawing on its own sheet with a blank back, so markers do not bleed through onto the next picture. That doubles the count: 12 drawings with blank backs already make 24 pages. KDP limits how many blank pages can follow each other in the middle of a book (four at most), and a single blank back stays well within that.",
+      "Plan more pictures than you need. Some will not survive your review.",
+      { heading: "Generate the line art with AI" },
+      "Write every page as a short scene before you draw anything: 'a turtle swimming past a coral reef', 'two dolphins jumping over a wave'. A list of scenes lets you check the variety, avoid near-duplicates and order the book from simple pages to busier ones.",
+      "If you use a general image tool, describe the style in the same words in every prompt: black and white line art, clean closed outlines, no shading, no gray, white background, no text. Keep the line thickness and the level of detail identical from page to page, or the book will look assembled from different sources.",
+      "Then check every page the way a buyer would, ideally on paper. Look for outlines that do not close, so colour would leak out; gray areas or shading that will print as dark patches; details too small for the age band; stray letters or symbols, which image models still produce; and anatomy errors such as extra legs or fingers. Redraw any page that fails. Twenty good pages make a better book than forty uneven ones.",
+      { heading: "Build a print-ready interior" },
+      "The interior is a single PDF with one page for each page of the book, at the trim size you chose. For an 8.5 x 11 book without bleed, every page is exactly 8.5 x 11 inches.",
+      "Keep the drawings away from the edges. If nothing touches the edge of the page, you do not need bleed. If a drawing runs off the page, KDP requires bleed on the whole interior: 0.125 inch added to the top, bottom and outside edge of every page, which turns an 8.5 x 11 page into 8.625 x 11.25 inches. For a coloring book, a white margin around each drawing is simpler, and easier to colour.",
+      "KDP asks for images of at least 300 DPI. At 8.5 x 11 inches, a full-page picture therefore needs at least 2,550 x 3,300 pixels. Many AI tools produce smaller images, so generate at a higher resolution or upscale before placing them, and check that the lines stay sharp.",
+      "Add a title page at the start and, if you like, a 'this book belongs to' page. Put the blank backs behind each drawing, then count the pages again: the total must be at least 24.",
+      { heading: "Make the cover" },
+      "A KDP paperback cover is one PDF holding the back cover, the spine and the front cover side by side, with 0.125 inch of bleed around it. Its exact width depends on the page count and the paper, because the spine gets wider with every sheet. KDP's cover calculator gives the exact size for your book: use it rather than guessing.",
+      "KDP only allows text on the spine from 79 pages. Most coloring books are thinner than that, so leave the spine plain.",
+      "On a search page full of similar books, the front cover does most of the selling. Show one of the best drawings from inside, coloured in, with a title that states the theme and the age band at a glance.",
+      { heading: "Publish on KDP" },
+      "Write the title, description and keywords with the words a buyer would type: the theme, the age band and 'coloring book'. Choose the categories that comparable books in your niche use.",
+      "KDP has separate rules for low-content books such as journals and logbooks, but its help pages list coloring books as not generally low-content. In most cases you publish one as a normal paperback, with the free ISBN KDP offers or your own. KDP also notes that activity books such as coloring books can take a few weeks to review, so do not plan a launch for the day after you submit.",
+      "KDP asks whether your book contains AI-generated content, and that includes images. Interior drawings and cover art made with AI must be declared, even if you edited them afterwards. Answer honestly: it is a requirement for every book that uses AI images.",
+      "Set the price with the printing cost in mind. A paperback royalty on Amazon is a percentage of the list price minus the printing cost, and the printing cost depends on the page count and the ink. The percentage itself depends on the marketplace and the price you set, so check what you keep at a few prices on KDP's pricing page before choosing one.",
+      "Before you make the book live, order a proof copy and colour a page or two with the pens your buyers will use. Thin lines, gray patches and bleed-through are much easier to spot on paper than on a screen.",
+      { heading: "Doing it in EbookStudio" },
+      "EbookStudio's coloring studio follows the same steps. You give it a theme, an age band and a line style. It plans every page as a scene you can edit before anything is drawn, then draws the pages as black-and-white outlines at 8.5 x 11 inches. You can redraw a page you do not like and add a blank page behind every picture. Once the book reaches 24 pages, the export includes the KDP interior PDF and a full cover PDF sized for your page count. The coloring studio is part of Pro.",
+      "It does not replace the parts that make a coloring book worth buying: a theme people are looking for, a careful page-by-page review and an honest listing.",
+      { heading: "A quick checklist" },
+      "Before you publish, check that the book has one theme and one age band, both stated on the cover; that every page has closed outlines, no shading and no stray text; that the drawings are at 300 DPI or more and stay away from the page edges; that the interior has at least 24 pages, blank backs included; that the cover PDF was built for your exact page count; that the AI content is declared; and that you have coloured in a proof copy by hand.",
+    ],
+    related: [
+      { label: "The AI coloring book generator", href: "/ebook-types/coloring-book" },
+      { label: "Pricing your first KDP ebook", href: "/blog/pricing-your-first-kdp-ebook" },
+      { label: "Pricing and credits", href: "/pricing" },
+    ],
+  },
+  {
     slug: "how-to-write-an-ebook-with-ai",
     title: "How to write an ebook with AI without it sounding like AI",
     description:

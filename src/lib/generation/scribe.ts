@@ -3,6 +3,7 @@ import { formats } from "@/lib/content";
 import { getFormat, type BookOutline } from "@/lib/generation/prompts";
 import { GENERATION_MODEL, getOpenAI, sampling, logUsage } from "@/lib/generation/openai";
 import { subtitleFor } from "@/lib/outline";
+import { withReaderRules } from "@/lib/generation/reader-rules";
 
 const EBOOK_FORMATS = formats.filter((f) => f.slug !== "coloring-book");
 
@@ -83,12 +84,15 @@ export async function suggestTitles(input: {
     messages: [
       {
         role: "system",
-        content: `You invent publishable ebook titles for a "${format.name}", each with the subtitle printed under it on the cover.
+        content: withReaderRules(
+          `You invent publishable ebook titles for a "${format.name}", each with the subtitle printed under it on the cover.
 Return ONLY JSON:
 {"titles":[{"title":"...","subtitle":"..."}]}
 Exactly 3 options.
 - title: punchy, benefit-led, at most 6 words, no colon. What would follow a colon goes in the subtitle.
 - subtitle: at most 8 words, no full stop at the end. It says what the title does not: who the book is for, the promise or the how. It never repeats the title or any part of it.`,
+          format.slug,
+        ),
       },
       {
         role: "user",

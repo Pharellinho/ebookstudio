@@ -11,8 +11,8 @@ import { pricing, site } from "@/lib/site";
  * does, so every page keeps the branded share card.
  */
 
-/** The public slogan, as validated by Pharell. */
-export const SEO_TAGLINE = "Create once, get paid forever";
+/** The public slogan, as validated by Pharell (kept in src/lib/site.ts). */
+export const SEO_TAGLINE = site.tagline;
 
 /** Default title of the site (home page, and any page without its own). */
 export const DEFAULT_TITLE = `${site.name}: ${SEO_TAGLINE}`;

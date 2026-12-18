@@ -552,7 +552,7 @@ function coloringBook(): FormatGuide {
   return {
     h1: "AI coloring book generator for printable KDP books",
     intro: [
-      "A coloring book is a set of black-and-white line drawings around one theme, printed for people to colour in. Coloring books for children and adults are a popular low-content category on Amazon KDP and Etsy.",
+      "A coloring book is a set of black-and-white line drawings around one theme, printed for people to colour in. Coloring books for children and adults are a popular category of print books on Amazon KDP and of printables on Etsy.",
       "EbookStudio's coloring studio plans the pages from your theme, draws each one as clean outlines, and exports print-ready files. It is a separate studio from the ebook writer, included with Pro.",
     ],
     whoFor: [
@@ -561,7 +561,8 @@ function coloringBook(): FormatGuide {
         body: "A themed book for a class, a birthday or a rainy weekend, at the level of the children who will use it.",
       },
       {
-        title: "Low-content publishers",
+        // Not "low-content": KDP's help lists coloring books as not generally low-content.
+        title: "Activity book publishers",
         body: "Authors who publish activity books on Amazon KDP and want to test themes quickly.",
       },
       {
@@ -618,6 +619,7 @@ function coloringBook(): FormatGuide {
       { slug: "interactive-workbook", why: "Activity pages with writing prompts, for older children and adults." },
       { slug: "fiction-novel", why: "A story to go with the drawings." },
     ],
+    article: "how-to-make-a-coloring-book-for-kdp-with-ai",
   };
 }
 

@@ -33,9 +33,13 @@ function resolveSiteUrl() {
 
 export const site = {
   name: "EbookStudio",
+  /** Other names people type for the brand. Sent to Google as alternateName,
+      so it can tell this site apart from other "ebook studio" products. */
+  alternateNames: ["EbookStudio AI", "ebookstudioai"],
   domain,
   url: resolveSiteUrl(),
-  tagline: "Write it once. Get paid for years.",
+  /** The public slogan, as validated by Pharell. One slogan site-wide. */
+  tagline: "Create once, get paid forever",
   description:
     "EbookStudio turns one idea into a full manuscript, a designed cover and store-ready PDF, EPUB and DOCX files, with commercial rights included. $29/mo, cancel anytime.",
   twitter: "@ebookstudioai",

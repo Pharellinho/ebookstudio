@@ -20,9 +20,11 @@ export function Hero() {
           {/* The inline-block hugs the widest line so the doodles anchor to the
               words themselves, not to the max-w-4xl box. */}
           <span className="relative inline-block">
-            Write it once.
+            {/* The slogan (src/lib/seo.ts SEO_TAGLINE) with "ebook" in it: the
+                H1 is the strongest on-page signal of what the site is about. */}
+            Create an ebook once.
             <br className="hidden sm:block" />{" "}
-            <span className="text-primary-strong">Get paid</span> for years.
+            <span className="text-primary-strong">Get paid</span> forever.
             <Doodle
               kind="circle"
               className="absolute left-1/2 top-1/2 hidden h-auto w-[108%] -translate-x-1/2 -translate-y-1/2 text-primary sm:block"

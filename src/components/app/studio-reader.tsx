@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowRight, BookImage, Loader2, Palette, PenLine, RefreshCw } from "lucide-react";
+import { ArrowRight, BookImage, Loader2, Palette, PenLine, RefreshCw, TriangleAlert } from "lucide-react";
 import { BookCardActions, type DeleteNote } from "@/components/app/book-card-actions";
 import {
   ChapterEditor,
@@ -17,6 +17,7 @@ import { UpgradePanel } from "@/components/app/upgrade-panel";
 import { RegeneratePanel } from "@/components/app/regenerate-panel";
 import type { BookDesign, BookTheme } from "@/lib/book-design";
 import { cn } from "@/lib/cn";
+import { describePlaceholders, findPlaceholders } from "@/lib/sectors/shared/checks";
 
 type Chapter = {
   id: string;
@@ -208,6 +209,21 @@ export function StudioReader({
   const watching = useRef<Set<string>>(new Set());
   const frozen = Boolean(regen?.inProgress);
   const canRegenerate = Boolean(regen) && status === "ready" && !frozen;
+
+  /* Fields to fill in, or words to the author, that the writing could not
+     remove (src/lib/sectors/shared/checks.ts): such a chapter is marked
+     here instead of being delivered in silence. Read from what is in the
+     editor, so the mark goes as soon as the author fixes the text. */
+  const needsLook = useMemo(
+    () =>
+      Object.fromEntries(
+        chapters.map((item) => [
+          item.id,
+          findPlaceholders(drafts[item.id] ?? bodies[item.id] ?? item.body, { subject: `${idea}\n${bookTitle}` }),
+        ]),
+      ),
+    [chapters, drafts, bodies, idea, bookTitle],
+  );
 
   /* Puts a chapter's server copy on screen and rebuilds its editor on it. */
   const applyChapter = useCallback(
@@ -643,6 +659,12 @@ export function StudioReader({
                     {item.position + 1}.
                   </span>
                   {item.title}
+                  {needsLook[item.id]?.length ? (
+                    <TriangleAlert
+                      className="ml-1.5 inline size-3 text-destructive align-[-2px]"
+                      aria-label="This chapter needs a look"
+                    />
+                  ) : null}
                   {rewriting[item.id] ? (
                     <Loader2 className="ml-1.5 inline size-3 animate-spin align-[-2px]" aria-label="Being rewritten" />
                   ) : null}
@@ -827,6 +849,15 @@ export function StudioReader({
                     {notice.action === "switch-new" ? "Switch to the new version" : "Switch back"}
                   </button>
                 ) : null}
+              </p>
+            ) : null}
+            {mode === "edit" && chapter && needsLook[chapter.id]?.length ? (
+              <p role="status" className="mt-2 flex items-start gap-1.5 text-xs text-destructive">
+                <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  This chapter needs a look: it contains {describePlaceholders(needsLook[chapter.id])}. Edit these out
+                  before you share the book{canRegenerate ? ", or regenerate the chapter" : ""}.
+                </span>
               </p>
             ) : null}
           </div>

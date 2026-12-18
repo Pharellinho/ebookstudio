@@ -11,10 +11,9 @@ import {
 } from "@/lib/books";
 import { CHAPTER_REWRITE_CREDITS } from "@/lib/billing/plans";
 import { readBilling } from "@/lib/billing/subscription";
-import { cleanModelText } from "@/lib/generation/clean";
 import { openaiConfigured } from "@/lib/generation/openai";
 import { REWRITE_INSTRUCTION_MAX } from "@/lib/generation/prompts";
-import { streamChapter } from "@/lib/generation/run";
+import { writeCheckedChapter } from "@/lib/generation/run";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { originAllowed } from "@/lib/request-origin";
 
@@ -166,22 +165,25 @@ export async function POST(request: Request, { params }: Params) {
     const previousTitles = chapters
       .filter((item) => item.position < chapter.position)
       .map((item) => item.title);
-    for await (const chunk of streamChapter({
-      idea: book.idea,
-      formatSlug: book.format_slug,
-      bookTitle: book.title ?? book.outline?.title ?? "Untitled book",
-      chapterTitle: chapter.title,
-      chapterSummary: outlineChapter?.summary ?? "",
-      chapterIndex: chapter.position,
-      chapterTotal: Math.max(chapters.length, book.outline?.chapters?.length ?? 0, chapter.position + 1),
-      previousTitles,
-      authorNote: instruction,
-      signal: deadline.signal,
-    })) {
-      body += chunk;
-    }
-    if (deadline.signal.aborted) throw new Error("chapter regeneration ran out of time");
-    body = cleanModelText(body);
+    /* Checked for fields to fill in and words to the author, and written
+       once more if needed, within the same deadline and for no more credit. */
+    const written = await writeCheckedChapter(
+      {
+        idea: book.idea,
+        formatSlug: book.format_slug,
+        bookTitle: book.title ?? book.outline?.title ?? "Untitled book",
+        chapterTitle: chapter.title,
+        chapterSummary: outlineChapter?.summary ?? "",
+        chapterIndex: chapter.position,
+        chapterTotal: Math.max(chapters.length, book.outline?.chapters?.length ?? 0, chapter.position + 1),
+        previousTitles,
+        authorNote: instruction,
+        signal: deadline.signal,
+      },
+      { subject: `${book.idea}\n${book.title ?? book.outline?.title ?? ""}` },
+    );
+    if (!written.complete) throw new Error("chapter regeneration ran out of time");
+    body = written.body;
     // An empty answer is not a chapter: it must never replace one.
     if (!body.trim()) throw new Error("empty chapter from the model");
   } catch (error) {

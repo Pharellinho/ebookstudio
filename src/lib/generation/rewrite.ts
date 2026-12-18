@@ -6,6 +6,7 @@ import {
   rewriteUserPrompt,
   type RewriteAction,
 } from "@/lib/generation/prompts";
+import { withReaderRules } from "@/lib/generation/reader-rules";
 
 /* A paragraph twice the size of a long one is still well under this; the cap
    keeps a runaway "expand" from turning into a chapter. */
@@ -44,7 +45,7 @@ export async function rewriteParagraph(input: {
     ...sampling(GENERATION_MODEL, 0.5),
     max_completion_tokens: MAX_OUTPUT_TOKENS,
     messages: [
-      { role: "system", content: rewriteSystemPrompt(input.format) },
+      { role: "system", content: withReaderRules(rewriteSystemPrompt(input.format), input.format.slug) },
       {
         role: "user",
         content: rewriteUserPrompt({

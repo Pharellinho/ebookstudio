@@ -24,11 +24,13 @@ const sourceSerif = Source_Serif_4({
   display: "swap",
 });
 
-// Handwritten accents only (the doodle labels); never body copy.
+/* Handwritten accents only (the doodle labels); never body copy. Loaded
+   as the variable font (400 to 700, 500 and 600 included): since
+   16 December 2026 Google answers a request for fixed weights with font
+   addresses Next cannot read, and a build without cached fonts fails. */
 const caveat = Caveat({
   variable: "--font-caveat",
   subsets: ["latin"],
-  weight: ["500", "600"],
   display: "swap",
 });
 
@@ -76,6 +78,7 @@ const structuredData = {
     {
       "@type": "Organization",
       name: site.name,
+      alternateName: site.alternateNames,
       url: site.url,
       logo: `${site.url}/apple-icon`,
       description: DEFAULT_DESCRIPTION,
@@ -85,6 +88,7 @@ const structuredData = {
       // No SearchAction: the site has no search page for it to point to.
       "@type": "WebSite",
       name: site.name,
+      alternateName: site.alternateNames,
       url: site.url,
       description: DEFAULT_DESCRIPTION,
       publisher: { "@type": "Organization", name: site.name },
